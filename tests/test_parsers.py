@@ -1094,5 +1094,126 @@ class TestDynamicPanelAndScanLimit(unittest.TestCase):
         self.assertEqual(buf.getvalue(), "\033[3J\033[2J\033[H\033[32mhi\033[0m\nx\n")
 
 
+class TestAutoDeposit(unittest.TestCase):
+    """自动存银行：保留零钱、开关、面板余额同步与刷新时顺手结算。"""
+
+    @staticmethod
+    def _bank_page(wallet, deposit):
+        return (
+            '<dl><dt><label>当前存款</label></dt><dd>%s 金粒</dd></dl>'
+            '<dl><dt><label>每日利息</label></dt><dd>0.05%%</dd></dl>'
+            '上次收取：<time title="2026/12/26， 11:44">今天</time>'
+            '<dl><dt>金粒</dt><dd>%s</dd></dl>'
+        ) % (f"{deposit:,.2f}", f"{wallet:.2f}")
+
+    FORM = ('<form action="/tool-shop/bank/1/deposit" method="post">'
+            '<input type="hidden" name="_xfToken" value="tok">'
+            '<input type="text" name="points" value="">'
+            '<button type="submit" name="_xfConfirm" value="1">存</button></form>')
+
+    def _client(self, wallet, deposit=4967.0):
+        page = "/tool-shop/bank/"
+        dep = "/tool-shop/bank/1/deposit"
+
+        class BankClient:
+            def __init__(self):
+                self.wallet = wallet
+                self.deposit = deposit
+                self.posts = []
+                self.synced = 0
+
+            def get(self, path, **kw):
+                if path == page:
+                    return 200, TestAutoDeposit._bank_page(self.wallet, self.deposit)
+                if path == dep:
+                    return 200, TestAutoDeposit.FORM
+                return 404, ""
+
+            def post(self, path, data, **kw):
+                self.posts.append((path, dict(data)))
+                amt = float(data["points"])
+                self.wallet = round(self.wallet - amt, 2)
+                self.deposit = round(self.deposit + amt, 2)
+                return 200, "{}"
+
+            def sync_cookies(self):
+                self.synced += 1
+
+        return BankClient()
+
+    def test_deposit_keeps_zero_reserve(self):
+        cfg = copy.deepcopy(ma.DEFAULT_CONFIG)
+        cli = self._client(196.92)
+        bk = ma.do_deposit(cli, cfg)
+        self.assertEqual(bk["deposited"], 196.0)
+        self.assertAlmostEqual(bk["wallet_after"], 0.92)
+        self.assertAlmostEqual(bk["deposit_after"], 5163.0)
+        self.assertEqual(cli.posts[0][1]["points"], "196.00")
+
+    def test_deposit_respects_reserve(self):
+        cfg = copy.deepcopy(ma.DEFAULT_CONFIG)
+        cfg["bank"]["deposit_reserve"] = 10
+        cli = self._client(196.92)
+        bk = ma.do_deposit(cli, cfg)
+        self.assertEqual(bk["deposited"], 186.0)
+        self.assertAlmostEqual(bk["wallet_after"], 10.92)
+
+    def test_deposit_under_one_skips_post(self):
+        cfg = copy.deepcopy(ma.DEFAULT_CONFIG)
+        cli = self._client(0.92)
+        bk = ma.do_deposit(cli, cfg)
+        self.assertTrue(bk["skipped"])
+        self.assertEqual(bk["deposited"], 0.0)
+        self.assertEqual(cli.posts, [])
+
+    def test_deposit_switch_and_force(self):
+        cfg = copy.deepcopy(ma.DEFAULT_CONFIG)
+        cfg["bank"]["auto_deposit"] = False
+        cli = self._client(50.0)
+        bk = ma.do_deposit(cli, cfg)
+        self.assertTrue(bk["skipped"])
+        self.assertEqual(cli.posts, [])
+        bk2 = ma.do_deposit(cli, cfg, force=True)
+        self.assertEqual(bk2["deposited"], 50.0)
+        self.assertEqual(len(cli.posts), 1)
+
+    def test_apply_bank_result_updates_panel_cache(self):
+        app = object.__new__(ma.App)
+        app.snap = {"wallet": 196.92}
+        app.bank = {"deposit": 4967.0, "rate": 0.05, "last_interest": "2026/12/26， 11:44"}
+        app._apply_bank_result({"deposited": 196.0, "wallet_after": 0.92,
+                                "deposit_after": 5163.0, "rate": 0.05})
+        self.assertAlmostEqual(app.snap["wallet"], 0.92)
+        self.assertAlmostEqual(app.bank["deposit"], 5163.0)
+        self.assertAlmostEqual(app.bank["wallet"], 0.92)
+        self.assertEqual(app.bank["last_interest"], "2026/12/26， 11:44")
+
+    def test_auto_sweep_only_when_balance_above_reserve(self):
+        cfg = copy.deepcopy(ma.DEFAULT_CONFIG)
+        calls = []
+
+        def fake_deposit(client, cfg, force=False):
+            calls.append(force)
+            return {"deposited": 196.0, "wallet_after": 0.92, "deposit_after": 5163.0, "rate": 0.05}
+
+        app = object.__new__(ma.App)
+        app.cfg = cfg
+        app.snap = {"wallet": 196.92}
+        app.bank = {"deposit": 4967.0, "rate": 0.05, "wallet": 196.92}
+        app.client = mock.Mock()
+        with mock.patch.object(ma, "do_deposit", fake_deposit):
+            bk = app._auto_sweep_bank()
+            self.assertEqual(bk["deposited"], 196.0)
+            self.assertEqual(calls, [False])
+            # 同步后钱包只剩 0.92，再刷不会重复 POST
+            self.assertIsNone(app._auto_sweep_bank())
+            self.assertEqual(len(calls), 1)
+            # 开关关掉就不动
+            cfg["bank"]["auto_deposit"] = False
+            app.bank["wallet"] = 999.0
+            self.assertIsNone(app._auto_sweep_bank())
+            self.assertEqual(len(calls), 1)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

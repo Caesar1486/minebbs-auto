@@ -173,7 +173,8 @@ python3 minebbs_auto.py
 | 命令 | 说明 |
 |---|---|
 | `python3 minebbs_auto.py run [--jitter] [--no-scan] [--no-water]` | 无人值守跑一轮每日流程；`--jitter` 先随机等 0–`random_delay_max` 秒 |
-| `python3 minebbs_auto.py scan` | 只巡检红包 |
+| `python3 minebbs_auto.py scan` | 只巡检红包（巡检完按 `bank.auto_deposit` 顺手存银行） |
+| `python3 minebbs_auto.py deposit` | 立刻按保留零钱设置把钱包闲钱存进银行 |
 | `python3 minebbs_auto.py water [--force]` | 只去水楼回帖；`--force` 忽略每日上限和间隔 |
 | `python3 minebbs_auto.py online [--beat]` | 看在线挂机状态；`--beat` 立刻发一次在线心跳 |
 | `python3 minebbs_auto.py status` | 打印账户概览（含在线挂机状态） |

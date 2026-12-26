@@ -58,7 +58,7 @@ import urllib.parse
 import urllib.request
 from datetime import datetime, timedelta
 
-VERSION = "2.5.2"
+VERSION = "2.5.3"
 BASE = "https://www.minebbs.com"
 
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -312,7 +312,7 @@ DEFAULT_CONFIG = {
 
     # ── 银行 ──────────────────────────────────────────────────────────
     "bank": {
-        "auto_deposit": True,                        # 签到后是否自动把钱包余额存进银行
+        "auto_deposit": True,                        # 每日任务 / 红包巡检后是否自动把钱包闲钱存进银行（面板打开和刷新时也会顺手结算）
         "deposit_reserve": 0.0,                      # 存银行时钱包保留的零钱
         "page_path": "/tool-shop/bank/",             # 银行页面路径
         "deposit_path": "/tool-shop/bank/1/deposit", # 存款表单提交地址
@@ -430,7 +430,7 @@ CONFIG_NOTES = {
     "user_agent": "请求头里的 User-Agent，默认是安卓 Chrome",
     "random_delay_max": "run --jitter 先随机等 0~N 秒再开始（0 = 不等）",
     "signin.reward": "签到一次奖励的金粒数，只用于界面回执显示",
-    "bank.auto_deposit": "签到后是否自动把钱包余额存进银行（开 / 关）",
+    "bank.auto_deposit": "每日任务 / 红包巡检 / 面板刷新时是否自动把钱包闲钱存进银行（开 / 关）",
     "bank.deposit_reserve": "存银行时钱包保留的零钱，0 = 整数全存",
     "bank.page_path": "银行页面路径",
     "bank.deposit_path": "存款表单提交地址",
@@ -1127,11 +1127,12 @@ def bank_page_path(cfg):
     return str((cfg.get("bank") or {}).get("page_path") or "/tool-shop/bank/")
 
 
-def do_deposit(client, cfg):
+def do_deposit(client, cfg, force=False):
     """把钱包里的金粒（留出 reserve）存进银行。返回 dict。
 
     路径全部走 config.bank：page_path / deposit_path。
     金额取整数（表单只吃整数），以存款余额的前后差判断实际存进去多少。
+    force=True 时忽略 auto_deposit 开关（`deposit` 手动命令用）。
     """
     bk = cfg.get("bank") or {}
     page_path = bank_page_path(cfg)
@@ -1151,7 +1152,7 @@ def do_deposit(client, cfg):
     wallet = bank["wallet"]
     res["wallet_before"] = wallet
 
-    if not bk.get("auto_deposit", True):
+    if not force and not bk.get("auto_deposit", True):
         res["skipped"] = True
         return res
 
@@ -1823,6 +1824,7 @@ def run_daily(cfg, state, emit=None, want_scan=True, want_water=True):
         bk = do_deposit(client, cfg)
         rep["deposited"] = bk.get("deposited", 0.0)
         rep["deposit_after"] = bk.get("deposit_after")
+        rep["wallet_after"] = bk.get("wallet_after")
         rep["rate"] = bk.get("rate")
         if rep["deposited"] > 0:
             emit(f"存入银行 {rep['deposited']:,.2f} 金粒")
@@ -1844,7 +1846,8 @@ def run_daily(cfg, state, emit=None, want_scan=True, want_water=True):
             emit(f"在线心跳没成：{e}")
 
     client.sync_cookies()
-    rep["wallet_after"] = snap.get("wallet")
+    if rep.get("wallet_after") is None:
+        rep["wallet_after"] = snap.get("wallet")
     state["last_daily"] = time.time()
     state["last_daily_date"] = rep["date"]
     append_history({
@@ -2188,6 +2191,40 @@ class App:
         self.err = None
 
     # ---- 初始连接 -------------------------------------------------------
+    def _apply_bank_result(self, bk):
+        """把 do_deposit 的结果同步到面板缓存（钱包、存款、利率）。"""
+        if not isinstance(bk, dict):
+            return
+        if isinstance(self.snap, dict) and bk.get("wallet_after") is not None:
+            self.snap["wallet"] = bk["wallet_after"]
+        b = dict(self.bank or {}) if isinstance(self.bank, dict) else {}
+        if bk.get("deposit_after") is not None:
+            b["deposit"] = bk["deposit_after"]
+        if bk.get("wallet_after") is not None:
+            b["wallet"] = bk["wallet_after"]
+        if bk.get("rate") is not None:
+            b["rate"] = bk["rate"]
+        self.bank = b
+
+    def _auto_sweep_bank(self):
+        """面板加载 / 静默刷新时顺手把钱包闲钱存银行（开了 auto_deposit 且够 1 金粒才动）。"""
+        bkcfg = self.cfg.get("bank") or {}
+        if not bkcfg.get("auto_deposit", True):
+            return None
+        wallet = (self.bank or {}).get("wallet") if isinstance(self.bank, dict) else None
+        if wallet is None and isinstance(self.snap, dict):
+            wallet = self.snap.get("wallet")
+        reserve = float(bkcfg.get("deposit_reserve", 0) or 0)
+        if not isinstance(wallet, (int, float)) or wallet - reserve < 1:
+            return None
+        bk = do_deposit(self.client, self.cfg)
+        self._apply_bank_result(bk)
+        try:
+            self.client.sync_cookies()
+        except Exception:
+            pass
+        return bk
+
     def bootstrap(self):
         """连一次 MineBBS：拉首页 + 银行页，失败时把原因记在 self.err。"""
         screen_clear()
@@ -2206,6 +2243,9 @@ class App:
                 st, bh = self.client.get(bank_page_path(self.cfg))
                 if not is_waf(st, bh) and st == 200:
                     self.bank = parse_bank(bh)
+                    self._auto_sweep_bank()
+            except WafBlocked:
+                raise
             except Exception:
                 pass
             self.profile = fetch_profile(self.client, self.cfg)
@@ -2232,6 +2272,9 @@ class App:
                 st, bh = self.client.get(bank_page_path(self.cfg))
                 if st == 200 and not is_waf(st, bh):
                     self.bank = parse_bank(bh)
+                    self._auto_sweep_bank()
+            except WafBlocked:
+                raise
             except Exception:
                 pass
             self.profile = fetch_profile(self.client, self.cfg)
@@ -2512,11 +2555,11 @@ class App:
                 rep["deposited"] = bk.get("deposited", 0.0)
                 rep["deposit_after"] = bk.get("deposit_after")
                 rep["rate"] = bk.get("rate")
+                self._apply_bank_result(bk)
                 if rep["deposited"] > 0:
-                    step_ok("⑤ 已存银行", f"+{rep['deposited']:,.2f} → {fmt_money(rep['deposit_after'])} 金粒")
+                    step_ok("⑤ 已存银行", f"+{rep['deposited']:,.2f} → 存款 {fmt_money(rep['deposit_after'])} · 钱包 {fmt_money(bk.get('wallet_after'))}")
                 else:
                     step_ok("⑤ 银行", "钱包没余额可存")
-                self.bank = {"deposit": bk.get("deposit_after"), "rate": bk.get("rate")}
 
             self.client.sync_cookies()
             save_state(self.state)
@@ -2613,6 +2656,18 @@ class App:
             f"领到      {len(rr.get('claimed', []))} 个 · " + fg(f"+{rr.get('earned', 0):.2f} 金粒", GREEN),
             f"用时      {rr.get('elapsed', 0)} 秒",
         ]
+        if (self.cfg.get("bank") or {}).get("auto_deposit", True):
+            try:
+                bk = spin("闲钱存银行 …", lambda: do_deposit(self.client, self.cfg))
+                self._apply_bank_result(bk)
+                self.client.sync_cookies()
+                if bk.get("deposited", 0) > 0:
+                    lines.append("存银行    " + fg(f"+{bk['deposited']:,.2f} 金粒", GOLD)
+                                 + f" · 钱包 {fmt_money(bk.get('wallet_after'))} · 存款 {fmt_money(bk.get('deposit_after'))}")
+                elif bk.get("wallet_before") is not None:
+                    lines.append("银行      " + dim(f"钱包 {fmt_money(bk.get('wallet_before'))} 金粒，留着当零钱"))
+            except Exception as e:  # noqa
+                lines.append(fg("银行      自动存没成：" + str(e)[:24], RED))
         if rr.get("timed_out"):
             budget = float((self.cfg.get("red_packet") or {}).get("scan_timeout_seconds", 60) or 0)
             lines.append(fg(f"到上限    {budget:g} 秒，自动收工", GOLD))
@@ -2691,6 +2746,10 @@ class App:
                 except Exception:
                     bank = self.bank or {}
                 self.bank = bank
+                try:
+                    self._auto_sweep_bank()
+                except Exception:
+                    pass
                 self.profile = fetch_profile(cli, self.cfg)
                 try:
                     cli.sync_cookies()
@@ -3568,6 +3627,18 @@ def daemon_run():
                             f"{len(rr.get('claimed', []))} 个 · +{rr.get('earned', 0):.2f} 金粒 · 用时 {rr.get('elapsed', 0)}s" + tail
                             + ("" if rr.get("claimed") else ("（本轮没有红包）" if rr.get("timed_out") else ""))
                         )
+                        # 巡检后顺手把钱包闲钱存银行（开了 auto_deposit 才会动）
+                        if (cfg.get("bank") or {}).get("auto_deposit", True):
+                            try:
+                                bk = do_deposit(client, cfg)
+                                client.sync_cookies()
+                                if bk.get("deposited", 0) > 0:
+                                    daemon_log(
+                                        f"闲钱存银行：+{bk['deposited']:.2f} 金粒 · "
+                                        f"存款 {fmt_money(bk.get('deposit_after'))} · 钱包 {fmt_money(bk.get('wallet_after'))}"
+                                    )
+                            except Exception as e:  # noqa
+                                daemon_log("闲钱存银行没成：" + str(e)[:60])
                         state["last_scan"] = time.time()
                         state["next_scan"] = next_scan_ts(cfg)
                         state["last_error"] = ""
@@ -4090,6 +4161,37 @@ def cmd_scan(args):
             say("到时间上限，自动收工：本轮没有新的红包" if not rr.get("claimed") else "到时间上限，已自动收工")
         for c in rr.get("claimed", []):
             say(f"  +{c['amount']:.2f}  {c['title'][:40]}")
+        if (cfg.get("bank") or {}).get("auto_deposit", True):
+            try:
+                bk = do_deposit(client, cfg)
+                client.sync_cookies()
+                if bk.get("deposited", 0) > 0:
+                    say(f"闲钱存银行 +{bk['deposited']:.2f} · 钱包 {fmt_money(bk.get('wallet_after'))} · 存款 {fmt_money(bk.get('deposit_after'))}")
+            except Exception as e:  # noqa
+                say(f"闲钱存银行没成：{e}")
+        return 0
+    except WafBlocked:
+        say("✗ 被 WAF 拦住（更新 cookie）")
+        return 2
+    except Exception as e:  # noqa
+        say(f"✗ 出错：{e}")
+        return 1
+
+
+def cmd_deposit(args):
+    """`deposit`：立刻把钱包闲钱按保留零钱设置存进银行（忽略 auto_deposit 开关）。"""
+    cfg = load_config()
+    client = MineBBS(cfg)
+    try:
+        bk = spin("把闲钱存进银行 …", lambda: do_deposit(client, cfg, force=True))
+        client.sync_cookies()
+        if bk.get("deposited", 0) > 0:
+            say(f"已存银行 +{bk['deposited']:.2f} 金粒 · 存款 {fmt_money(bk.get('deposit_after'))} · 钱包 {fmt_money(bk.get('wallet_after'))}")
+        elif bk.get("wallet_before") is not None:
+            reserve = float((cfg.get("bank") or {}).get("deposit_reserve", 0) or 0)
+            say(f"钱包 {fmt_money(bk.get('wallet_before'))} 金粒 · 留零钱 {fmt_money(reserve)}，不到 1 金粒可存")
+        else:
+            say("没存进去：银行页没解析到钱包余额")
         return 0
     except WafBlocked:
         say("✗ 被 WAF 拦住（更新 cookie）")
@@ -4381,6 +4483,9 @@ def main():
 
     p_scan = sub.add_parser("scan", help="只巡检红包")
     p_scan.set_defaults(func=cmd_scan)
+
+    p_dep = sub.add_parser("deposit", help="立刻把钱包闲钱存进银行（按留零钱设置）")
+    p_dep.set_defaults(func=cmd_deposit)
 
     p_water = sub.add_parser("water", help="只去水楼回一帖")
     p_water.add_argument("--force", action="store_true", help="无视每日上限和间隔")

@@ -3,7 +3,7 @@
 """v2.6.15 单元测试：红包全搜索分页、持久候选队列与多表单领取。
 
 覆盖：
-1. 版本号、安装回退标签、文档与更新日志同步到当前版本 2.6.16；
+1. 版本号、安装回退标签、文档与更新日志同步到当前版本 2.6.17；
 2. find_bonus_forms 解析同帖多个 openBonus 表单；
 3. parse_thread_links 兼容真实 data-tp-primary 标题锚点、嵌套标签与关键词过滤；
 4. search_threads 翻完搜索结果分页并按 URL 去重；
@@ -66,14 +66,14 @@ class FakeClient:
 
 class V2615Tests(unittest.TestCase):
     def test_version_and_docs_synced(self):
-        self.assertEqual(ma.VERSION, "2.6.16")
-        self.assertIn('MIRROR_TAG_FALLBACK="v2.6.16"', _read("install.sh"))
-        self.assertIn('$MirrorTagFallback = "v2.6.16"', _read("install.ps1"))
-        self.assertIn("@v2.6.16/install.sh", _read("README.md"))
-        self.assertIn("@v2.6.16/install.ps1", _read("docs/使用说明.md"))
-        self.assertIn("## [2.6.16]", _read("CHANGELOG.md"))
-        self.assertIn("# MineBBS 金粒管家 · 方案与规范（v2.6.16）", _read("docs/方案与规范.md"))
-        self.assertIn("v2.6.16", _read("docs/测试报告.md"))
+        self.assertEqual(ma.VERSION, "2.6.17")
+        self.assertIn('MIRROR_TAG_FALLBACK="v2.6.17"', _read("install.sh"))
+        self.assertIn('$MirrorTagFallback = "v2.6.17"', _read("install.ps1"))
+        self.assertIn("@v2.6.17/install.sh", _read("README.md"))
+        self.assertIn("@v2.6.17/install.ps1", _read("docs/使用说明.md"))
+        self.assertIn("## [2.6.17]", _read("CHANGELOG.md"))
+        self.assertIn("# MineBBS 金粒管家 · 方案与规范（v2.6.17）", _read("docs/方案与规范.md"))
+        self.assertIn("v2.6.17", _read("docs/测试报告.md"))
 
     def test_find_bonus_forms_multiple(self):
         forms = ma.find_bonus_forms(BONUS_TWO)
@@ -190,7 +190,7 @@ class V2615Tests(unittest.TestCase):
         }
         old_disc = ma.discover_red_threads
         try:
-            ma.discover_red_threads = lambda client, cfg, state, deadline=None, full=False: dict(cands)
+            ma.discover_red_threads = lambda client, cfg, state, deadline=None, full=False, on_progress=None: dict(cands)
             cli = FakeClient()
             for key in cands:
                 cli.routes[key] = (200, BONUS_EMPTY)
@@ -216,7 +216,7 @@ class V2615Tests(unittest.TestCase):
         url_b = "https://www.minebbs.com/threads/b.2/"
         old_disc = ma.discover_red_threads
         try:
-            ma.discover_red_threads = lambda client, cfg, state, deadline=None, full=False: {
+            ma.discover_red_threads = lambda client, cfg, state, deadline=None, full=False, on_progress=None: {
                 url_a: "A", url_b: "B"
             }
             cli = FakeClient({url_a: (200, BONUS_EMPTY), url_b: (200, BONUS_EMPTY)})
@@ -240,7 +240,7 @@ class V2615Tests(unittest.TestCase):
         old_disc = ma.discover_red_threads
         old_claim = ma.claim_red_packet
         try:
-            ma.discover_red_threads = lambda client, cfg, state, deadline=None, full=False: {url: "A"}
+            ma.discover_red_threads = lambda client, cfg, state, deadline=None, full=False, on_progress=None: {url: "A"}
             calls = []
 
             def fake_claim(client, claim, thread_url, msg):

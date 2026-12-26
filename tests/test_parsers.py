@@ -859,7 +859,7 @@ class TestDynamicPanelAndScanLimit(unittest.TestCase):
         old_disc = ma.discover_red_threads
         old_pause = ma.human_pause
         try:
-            ma.discover_red_threads = lambda client, cfg, state, deadline=None, full=False: {
+            ma.discover_red_threads = lambda client, cfg, state, deadline=None, full=False, on_progress=None: {
                 "https://x/t%d" % i: "t" for i in range(10)
             }
             ma.human_pause = lambda a, b: None
@@ -891,7 +891,7 @@ class TestDynamicPanelAndScanLimit(unittest.TestCase):
         old_disc = ma.discover_red_threads
         old_pause = ma.human_pause
         try:
-            ma.discover_red_threads = lambda client, cfg, state, deadline=None, full=False: {
+            ma.discover_red_threads = lambda client, cfg, state, deadline=None, full=False, on_progress=None: {
                 "https://x/t1": "t"
             }
             ma.human_pause = lambda a, b: None

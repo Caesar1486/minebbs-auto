@@ -30,7 +30,7 @@ A Cookie is the login token your browser stores after signing in to minebbs.com.
 
 - **每日签到**：读取首页签到卡片状态，未签到时提交 `mjc-signin-form`，单次 +50 金粒。守护进程带零点前兜底：启动时今天未签会立即补签，每天 `23:10` 再核对一次，避免错过当天签到；补签记录带 `catchup` 标记写入 `history.jsonl`。
 - **自动存银行**：签到、红包巡检、面板启动与刷新后按 `bank.auto_deposit` 把整数余额转入银行；`bank.deposit_reserve` 控制钱包保留零钱，设为 0 时仅保留不足 1 金粒的零头。日息 0.05%，复利结算。
-- **红包巡检**：最新回复列表、站内关键词搜索（默认 9 个词，覆盖红包、发金粒、送金粒、领金粒、金粒、福利；仅标题搜索，每轮翻完当前关键词的全部结果页，最多 20 页）、水区全部历史页轮转（125 页范围每轮翻 3 页）三路发现。发现的候选写入 `state.json` 的 `red_queue` 队列，本轮没轮到的下轮继续，不会因单轮上限丢失；同一帖有多个 `openBonus` 表单时依次领取，全量巡检首页没有表单时会补查多页主题的末页；以钱包前后差额确认到账，已检查与已领记录写入状态文件。单轮默认 60 秒上限（`red_packet.scan_timeout_seconds`，0 = 不限），到点收工并输出本轮结果。`scan --all` 全量模式遍历全部关键词的全部搜索页与水区历史页，跳过已检查过的帖子，不限帖数与时间。
+- **红包巡检**：最新回复列表、站内关键词搜索（默认 24 个词，覆盖红包、金粒、回帖奖励、白嫖、回馈、庆祝、送钱、送钻石等；仅标题搜索，每轮翻完当前关键词的全部结果页，最多 20 页）、水区全部历史页轮转（125 页范围，标题过滤词 21 个、每轮翻 3 页）三路发现。发现的候选写入 `state.json` 的 `red_queue` 队列，本轮没轮到的下轮继续，不会因单轮上限丢失；同一帖有多个 `openBonus` 表单时依次领取，全量巡检首页没有表单时会补查多页主题的末页；以钱包前后差额确认到账，已检查与已领记录写入状态文件。单轮默认 60 秒上限（`red_packet.scan_timeout_seconds`，0 = 不限），到点收工并输出本轮结果。`scan --all` 全量模式遍历全部关键词的全部搜索页与水区历史页，跳过已检查过的帖子，不限帖数与时间，终端里实时显示当前搜到第几个关键词 / 第几页水区 / 第几个候选。`status` 汇总今日与近 7 天红包记录（兼容旧记录里的 `time` 字段）。
 - **官方水楼回帖**：只回复版规指定的水楼帖，默认每天 1 帖、间隔至少 4 小时；回复内容从本地语料池随机抽取并做近期去重。
 - **在线时长挂机**：每 3–6 分钟带 Cookie 轮流访问 `/`、`/whats-new/`、`/forums/water/`。论坛按相邻两次访问的间隔累计在线时长，默认 24 小时保持在线；也可切换为按计划上下线（上线时刻、在线时长、休息时长）。
 - **守护进程**：每日任务在 `07:30–11:30` 窗口内按正态分布取时刻；零点前兜底签到由 `signin.before_midnight` / `signin.fallback_time` 控制；红包巡检每 45–110 分钟随机一次，避开 `00:30–07:00`；在线心跳全天运行；`daemon.log` 超过 2MB 自动轮转。
@@ -50,7 +50,7 @@ A Cookie is the login token your browser stores after signing in to minebbs.com.
 - **工具商店与自动顶贴 / 高亮**：解析 `/tool-shop/` 商品列表（跳过头像链接取标题，识别售罄/下架状态）、商品详情、付款台与背包；详情页读取「价格信息」价格行、「可购买用户组」、限购、库存与钱包余额；`shop buy <id> [--quantity N]` 按真实流程「详情预检 → 加入购物车 → 付款台 `/tool-shop/checkout/update` 提交 `purchase` → 背包 / 钱包核验」，只结算目标商品，数量非法直接拒绝，数量超过详情页库存或余额不足在购买页前拦下，失败自动移出本次加购；`shop cart` 查看购物车、`shop clear` 清空；XenForo JSON / HTML 错误原样显示，售罄、下架或超限商品在提交前拦截。开启 `shop.auto_bump` / `shop.auto_highlight` 后，按主题每天尝试一次，顶贴与高亮各自设置每日预算，余额低于保留线时跳过。
 - **取款与转账**：`withdraw` 从银行取回指定金额，支持 `--all` 与 `--dry-run`；`transfer` 向指定用户转账（需确认）。`shop buy`、`vip --renew`、`transfer`、`withdraw` 真正提交后（成功或失败）会把手动操作写入 `history.jsonl`，`--dry-run` 和只读预览不写记录。开启 `transfer.auto_enabled` 后，按收款人列表、单次金额、每日次数与保留线自动转账。
 - **自动任务入口**：`run`、守护进程与面板一键执行在开头按配置处理 VIP 自动续费、自动转账、自动顶贴与高亮，每步输出回执。写操作默认关闭，在设置页开启时需二次确认并显示预算、收款人与主题配置提示。
-- **配置文件**：113 项行为参数集中在 `config.json`。`config` 打印带批注的当前配置，`config --set key=value` 修改单项并保存，`config.schema.json` 为编辑器提供补全与校验。
+- **配置文件**：115 项行为参数集中在 `config.json`。`config` 打印带批注的当前配置，`config --set key=value` 修改单项并保存，`config.schema.json` 为编辑器提供补全与校验。
 - **维护命令**：`history` 查看执行记录和手动操作记录（成功 / 失败、金额、失败原因），`cookie --check` 检查 Cookie 状态，`autostart` 配置开机自启（Termux:Boot / systemd / launchd / Windows 任务计划程序），`update` 获取新版本：优先读取 GitHub Release；GitHub 不可达时从 jsDelivr 元数据解析最新版本，依次尝试四个精确版本节点，并采用版本号最高且不低于当前的载荷。
 
 ## 文档
@@ -89,7 +89,7 @@ curl -fsSL https://raw.githubusercontent.com/Caesar1486/minebbs-auto/main/instal
 如果 `raw.githubusercontent.com` 解析不了（部分移动网络会出现），可改用 jsDelivr 镜像。下面的地址带当前版本标签，各节点内容一致；安装脚本内部会解析最新版本并依次尝试四个精确版本节点：
 
 ```bash
-curl -fsSL https://cdn.jsdelivr.net/gh/Caesar1486/minebbs-auto@v2.6.16/install.sh | sh
+curl -fsSL https://cdn.jsdelivr.net/gh/Caesar1486/minebbs-auto@v2.6.17/install.sh | sh
 ```
 
 **Windows**（PowerShell）：

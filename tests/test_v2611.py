@@ -48,13 +48,13 @@ def _leaf_count(data, prefix=""):
 
 class VersionSyncTest(unittest.TestCase):
     def test_version_and_install_fallbacks(self):
-        self.assertEqual(ma.VERSION, "2.6.16")
-        self.assertIn('MIRROR_TAG_FALLBACK="v2.6.16"', _read("install.sh"))
-        self.assertIn('$MirrorTagFallback = "v2.6.16"', _read("install.ps1"))
-        self.assertIn("@v2.6.16/install.sh", _read("README.md"))
-        self.assertIn("@v2.6.16/install.ps1", _read("docs/使用说明.md"))
-        self.assertIn("## [2.6.16]", _read("CHANGELOG.md"))
-        self.assertIn("# MineBBS 金粒管家 · 方案与规范（v2.6.16）", _read("docs/方案与规范.md"))
+        self.assertEqual(ma.VERSION, "2.6.17")
+        self.assertIn('MIRROR_TAG_FALLBACK="v2.6.17"', _read("install.sh"))
+        self.assertIn('$MirrorTagFallback = "v2.6.17"', _read("install.ps1"))
+        self.assertIn("@v2.6.17/install.sh", _read("README.md"))
+        self.assertIn("@v2.6.17/install.ps1", _read("docs/使用说明.md"))
+        self.assertIn("## [2.6.17]", _read("CHANGELOG.md"))
+        self.assertIn("# MineBBS 金粒管家 · 方案与规范（v2.6.17）", _read("docs/方案与规范.md"))
 
 
 class StateDefaultsTest(unittest.TestCase):
@@ -147,11 +147,11 @@ class CleanupConsistencyTest(unittest.TestCase):
         ):
             self.assertNotIn(old, plan)
         contrib = _read("CONTRIBUTING.md")
-        self.assertIn("266 项", contrib)
+        self.assertIn("272 项", contrib)
         for doc in ("README.md", "docs/使用说明.md"):
             self.assertNotIn("v2.6.10", _read(doc))
         report = _read("docs/测试报告.md")
-        self.assertIn("v2.6.16", report)
+        self.assertIn("v2.6.17", report)
 
 
 if __name__ == "__main__":

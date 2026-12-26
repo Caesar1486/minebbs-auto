@@ -87,7 +87,7 @@ import urllib.parse
 import urllib.request
 from datetime import datetime, timedelta
 
-VERSION = "2.6.16"
+VERSION = "2.6.17"
 BASE = "https://www.minebbs.com"
 
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -412,8 +412,12 @@ DEFAULT_CONFIG = {
     # ── 红包巡检 ──────────────────────────────────────────────────────
     "red_packet": {
         "enabled": True,
-        "keywords": ["红包", "发红包", "抢红包", "金粒红包", "发金粒", "送金粒", "领金粒", "金粒", "福利"],  # 站内搜索关键词，每轮换一个
-        "title_keywords": ["红包", "福利", "金粒", "发金粒", "送金粒", "领金粒"],  # 版块 / 最新回复列表的标题过滤词
+        "keywords": ["红包", "发红包", "抢红包", "金粒红包", "发金粒", "送金粒", "领金粒", "金粒", "福利",
+                     "回帖奖励", "奖励", "白嫖", "白给", "回馈", "发福利", "送福利", "庆祝", "抽奖", "散财",
+                     "送钱", "发钱", "白送", "送钻石", "发钻石"],  # 站内搜索关键词，每轮换一个
+        "title_keywords": ["红包", "福利", "金粒", "发金粒", "送金粒", "领金粒",
+                           "回帖奖励", "奖励", "白嫖", "白给", "回馈", "发福利", "送福利", "庆祝", "抽奖", "散财",
+                           "送钱", "发钱", "白送", "送钻石", "发钻石"],  # 版块 / 最新回复列表的标题过滤词
         "search_title_only": True,     # 站内搜索只匹配标题，减少正文噪声并抓全标题带红包字眼的旧帖
         "forum": "water",              # 水区版块 slug（版块链接里的 /forums/<slug>/）
         "sources": {                   # 三路发现开关，嫌慢可以只留一路
@@ -746,15 +750,19 @@ def migrate_config(data):
         for k in ("auto_deposit", "deposit_reserve"):
             if k in data:
                 bank.setdefault(k, data.pop(k))
-    # v2.6.16 起默认搜索词与标题词扩围；只迁移仍保持旧默认值的配置，
-    # 用户自己改过的关键词原样保留。
+    # v2.6.17 起把红包搜索词扩到 24 个、标题过滤词扩到 21 个；只迁移仍保持
+    # 旧默认值（v2.6.15 的 4/2 词或 v2.6.16 的 9/6 词）的配置，用户自己改过
+    # 的关键词原样保留。
     rp = data.get("red_packet")
     if isinstance(rp, dict):
-        if rp.get("keywords") == ["红包", "发红包", "抢红包", "金粒红包"]:
-            rp["keywords"] = ["红包", "发红包", "抢红包", "金粒红包",
-                              "发金粒", "送金粒", "领金粒", "金粒", "福利"]
-        if rp.get("title_keywords") == ["红包", "福利"]:
-            rp["title_keywords"] = ["红包", "福利", "金粒", "发金粒", "送金粒", "领金粒"]
+        kws = rp.get("keywords")
+        if kws in (["红包", "发红包", "抢红包", "金粒红包"],
+                   ["红包", "发红包", "抢红包", "金粒红包", "发金粒", "送金粒", "领金粒", "金粒", "福利"]):
+            rp["keywords"] = list(DEFAULT_CONFIG["red_packet"]["keywords"])
+        tkws = rp.get("title_keywords")
+        if tkws in (["红包", "福利"],
+                    ["红包", "福利", "金粒", "发金粒", "送金粒", "领金粒"]):
+            rp["title_keywords"] = list(DEFAULT_CONFIG["red_packet"]["title_keywords"])
         if rp.get("forum_total_pages") == 40:
             rp["forum_total_pages"] = 125
     return data
@@ -923,11 +931,56 @@ def save_config(cfg):
     apply_runtime_config(cfg)
 
 
+def _claim_ts(item):
+    """读取红包领取记录的时间戳：新版写 ts，旧记录写 time，两种字段均兼容。"""
+    if not isinstance(item, dict):
+        return 0.0
+    for key in ("ts", "time"):
+        try:
+            v = float(item.get(key) or 0)
+            if v:
+                return v
+        except (TypeError, ValueError):
+            pass
+    return 0.0
+
+
+def red_claim_summary(state, now=None):
+    """统计 state.red_claimed 的今日、近 7 天与累计红包记录。
+
+    返回 {today_count, today_amount, week_count, week_amount, total_count, total_amount}；
+    金额按记录 amount 累加，时间兼容 ts 与旧字段 time。
+    """
+    now = time.time() if now is None else float(now)
+    today = time.strftime("%Y-%m-%d", time.localtime(now))
+    week_cut = now - 7 * 86400
+    out = {"today_count": 0, "today_amount": 0.0, "week_count": 0,
+           "week_amount": 0.0, "total_count": 0, "total_amount": 0.0}
+    for item in state.get("red_claimed") or []:
+        if not isinstance(item, dict):
+            continue
+        try:
+            amt = float(item.get("amount") or 0)
+        except (TypeError, ValueError):
+            amt = 0.0
+        ts = _claim_ts(item)
+        out["total_count"] += 1
+        out["total_amount"] = round(out["total_amount"] + amt, 2)
+        if ts and time.strftime("%Y-%m-%d", time.localtime(ts)) == today:
+            out["today_count"] += 1
+            out["today_amount"] = round(out["today_amount"] + amt, 2)
+        if ts and ts >= week_cut:
+            out["week_count"] += 1
+            out["week_amount"] = round(out["week_amount"] + amt, 2)
+    return out
+
+
 def load_state():
     """读 state.json；文件不存在或损坏时用 DEFAULT_STATE。
 
     与默认状态递归合并：旧文件缺少的顶层字段和嵌套字段补上默认值，
-    已有字段（包括旧版留下的额外字段）原样保留。
+    已有字段（包括旧版留下的额外字段）原样保留；red_claimed 里只有
+    time 没有 ts 的旧记录会补上 ts，供统计和界面读取。
     """
     st = copy.deepcopy(DEFAULT_STATE)
     if os.path.exists(STATE_PATH):
@@ -938,6 +991,11 @@ def load_state():
                 st = _deep_merge(DEFAULT_STATE, data)
         except Exception:
             pass
+    for item in st.get("red_claimed") or []:
+        if isinstance(item, dict) and not item.get("ts"):
+            ts = _claim_ts(item)
+            if ts:
+                item["ts"] = ts
     return st
 
 
@@ -4820,7 +4878,7 @@ def whats_new_threads(client, keywords, pages=2):
     return out
 
 
-def discover_red_threads(client, cfg, state=None, deadline=None, full=False):
+def discover_red_threads(client, cfg, state=None, deadline=None, full=False, on_progress=None):
     """全站撒网：最新回复 + 关键词搜索 + 水区历史页轮转，返回 {url: title}。
 
     三路来源分别由 red_packet.sources.{whats_new,search,forum_pages} 控制；
@@ -4829,6 +4887,8 @@ def discover_red_threads(client, cfg, state=None, deadline=None, full=False):
     forum_cursor 翻 forum_pages_per_scan 页；full=True 时遍历全部关键词的全部
     搜索页，并翻 1..forum_total_pages 的水区历史页，不移动游标。
     deadline 是 time.time() 的时间戳，到点就停止往后翻，返回已经拿到的候选。
+    on_progress 为可选进度回调，接收一行阶段说明（关键词序号、水区页数），
+    回调异常不影响发现流程。
     """
     rp = cfg.get("red_packet", {})
     kws = list(rp.get("keywords") or ["红包"])
@@ -4842,6 +4902,14 @@ def discover_red_threads(client, cfg, state=None, deadline=None, full=False):
     def late():
         """本轮发现截止时间是否已到；deadline 为 None 时永不超时。"""
         return deadline is not None and time.time() >= deadline
+
+    def progress(msg):
+        """调用 on_progress 汇报阶段进度，忽略回调异常。"""
+        if on_progress is not None:
+            try:
+                on_progress(msg)
+            except Exception:
+                pass
 
     # 1) 全站最新回复里标题带关键词的（新红包基本都在这）
     if src.get("whats_new", True) and not late():
@@ -4863,7 +4931,7 @@ def discover_red_threads(client, cfg, state=None, deadline=None, full=False):
             cur = int(st_s.get("search_cursor", 0) or 0)
             kw_list = [kws[cur % len(kws)]]
             st_s["search_cursor"] = cur + 1
-        for kw in kw_list:
+        for kw_idx, kw in enumerate(kw_list, 1):
             if late():
                 break
             try:
@@ -4875,6 +4943,7 @@ def discover_red_threads(client, cfg, state=None, deadline=None, full=False):
                 raise
             except Exception:
                 pass
+            progress("关键词 %d/%d：%s · 候选 %d" % (kw_idx, len(kw_list), kw, len(cands)))
 
     # 3) 水区历史页：很早发但没领完的红包也能翻出来
     if src.get("forum_pages", True) and not late():
@@ -4886,7 +4955,8 @@ def discover_red_threads(client, cfg, state=None, deadline=None, full=False):
             per = int(rp.get("forum_pages_per_scan", 3) or 3)
             pages = [((cur - 1 + i) % total) + 1 for i in range(per)]
         moved = 0
-        for pg in pages:
+        total_pages = len(pages)
+        for pg_idx, pg in enumerate(pages, 1):
             if late():
                 break
             try:
@@ -4899,6 +4969,8 @@ def discover_red_threads(client, cfg, state=None, deadline=None, full=False):
             except Exception:
                 pass
             moved += 1
+            if pg_idx % 20 == 0 or pg_idx == total_pages:
+                progress("水区历史页 %d/%d · 候选 %d" % (pg_idx, total_pages, len(cands)))
         if not full:
             st_s["forum_cursor"] = ((cur - 1 + moved) % total) + 1
 
@@ -4960,7 +5032,7 @@ def _thread_title(html):
     return t
 
 
-def scan_red_packets(client, cfg, state, limit=None, on_msg=None, full=False):
+def scan_red_packets(client, cfg, state, limit=None, on_msg=None, full=False, on_progress=None):
     """巡检一轮红包。返回 {scanned, claimed:[{url,title,amount}], earned, skipped, elapsed, timed_out, queued}
 
     流程：discover_red_threads 撒网 → 新候选与 state["red_queue"] 合并 →
@@ -4970,6 +5042,7 @@ def scan_red_packets(client, cfg, state, limit=None, on_msg=None, full=False):
     timed_out 置 True 收工，没轮到的候选留在 red_queue 里下次继续。
     full=True 时做全量巡检：遍历全部关键词搜索页和水区历史页，不限帖数、不限
     时间，只处理未检查过的候选（跳过 state["red_checked"] 里已有的主题）。
+    on_progress 为可选进度回调，接收发现候选与检查候选的阶段说明。
     """
     rp = cfg.get("red_packet", {})
     res = {"scanned": 0, "claimed": [], "earned": 0.0, "skipped": 0,
@@ -4995,7 +5068,8 @@ def scan_red_packets(client, cfg, state, limit=None, on_msg=None, full=False):
         checked = {u: t for u, t in checked.items() if float(t or 0) >= cutoff}
         state["red_checked"] = checked
 
-    cands = discover_red_threads(client, cfg, state, deadline=scan_deadline, full=full)
+    cands = discover_red_threads(client, cfg, state, deadline=scan_deadline, full=full,
+                                 on_progress=on_progress)
     recheck = float(rp.get("recheck_hours", 6) or 6) * 3600
     claimed_keep = max(1, int(rp.get("claimed_keep", 200) or 200))
     msgs = rp.get("claim_message") or ["感谢楼主的红包！"]
@@ -5038,6 +5112,11 @@ def scan_red_packets(client, cfg, state, limit=None, on_msg=None, full=False):
     queue[:] = fresh + norm
 
     limit = 10 ** 9 if full else int(limit or rp.get("max_threads_per_scan", 16) or 16)
+    if on_progress is not None and queue:
+        try:
+            on_progress("检查候选 0/%d" % min(len(queue), limit))
+        except Exception:
+            pass
     tried = 0
     while queue and tried < limit:
         if late():
@@ -5051,6 +5130,12 @@ def scan_red_packets(client, cfg, state, limit=None, on_msg=None, full=False):
         queue.pop(0)
         tried += 1
         res["scanned"] += 1
+        if on_progress is not None and (res["scanned"] == 1 or res["scanned"] % 10 == 0):
+            try:
+                on_progress("检查候选 %d/%d · 领到 %d 个" % (
+                    res["scanned"], res["scanned"] + len(queue), len(res["claimed"])))
+            except Exception:
+                pass
         try:
             st, html = client.get(url)
             if is_waf(st, html):
@@ -7232,7 +7317,7 @@ class App:
             st = load_state()
             today = time.strftime("%Y-%m-%d")
             red_today = sum(float(x.get("amount", 0)) for x in st.get("red_claimed", [])
-                            if time.strftime("%Y-%m-%d", time.localtime(float(x.get("ts", 0)))) == today)
+                            if time.strftime("%Y-%m-%d", time.localtime(_claim_ts(x))) == today)
             dyn = []
             on_cfg = self.cfg.get("online") or {}
             if not on_cfg.get("enabled", True):
@@ -10604,7 +10689,15 @@ def cmd_scan(args):
     try:
         client = MineBBS(cfg)
         label = "全量红包巡检 …" if full else "红包巡检 …"
-        rr = spin(label, lambda: scan_red_packets(client, cfg, state, full=full))
+        prog = {"text": ""}
+
+        def scan_label():
+            """返回带当前阶段说明的提示文本，供 spin 刷新显示。"""
+            return label + (" " + prog["text"] if prog["text"] else "")
+
+        rr = spin(scan_label, lambda: scan_red_packets(
+            client, cfg, state, full=full,
+            on_progress=lambda text: prog.__setitem__("text", text)))
         client.sync_cookies()
         save_state(state)
         say(f"翻帖 {rr.get('scanned', 0)} 个 · 领到 {len(rr.get('claimed', []))} 个 · +{rr.get('earned', 0):.2f} 金粒 · 用时 {rr.get('elapsed', 0)}s")
@@ -10760,6 +10853,11 @@ def cmd_status(args):
         if prof.get("joined"):
             say(f"注册时间：{prof['joined']}")
         state = load_state()
+        red = red_claim_summary(state)
+        if red["total_count"]:
+            say("红包记录：今日 %d 个 +%s 金粒 · 近 7 天 %d 个 +%s 金粒" % (
+                red["today_count"], fmt_money(red["today_amount"]),
+                red["week_count"], fmt_money(red["week_amount"])))
         ds = daemon_status()
         say("守护进程：" + (f"运行中（pid {ds['pid']}，下次 {fmt_ts(ds['next_daily'])}）" if ds["running"] else "未运行"))
         sg_cfg = cfg.get("signin") or {}

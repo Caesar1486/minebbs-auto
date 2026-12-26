@@ -2,6 +2,11 @@
 
 格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [2.3.4] - 2026-12-26
+
+### 新增
+- `install.sh` 下载时显示进度条：终端里每 0.15 秒刷新一行 `文件名  [████░░░░░░░░]  45%`，完成后清掉进度行、打印 `✓ 文件名（大小）`；重定向或日志里仍只打静态文字。大小通过 `Content-Length` 获取，拿不到时显示已下载字节；curl、wget、Python urllib 三种下载方式都有效。
+
 ## [2.3.3] - 2026-12-26
 
 ### 文档
@@ -96,6 +101,7 @@
 ### 新增
 - 每日签到、自动存银行、交互面板、`run` / `status` / `cookie` 命令。
 
+[2.3.4]: https://github.com/Caesar1486/minebbs-auto/compare/v2.3.3...v2.3.4
 [2.3.3]: https://github.com/Caesar1486/minebbs-auto/compare/v2.3.2...v2.3.3
 [2.3.2]: https://github.com/Caesar1486/minebbs-auto/compare/v2.3.1...v2.3.2
 [2.3.1]: https://github.com/Caesar1486/minebbs-auto/compare/v2.3.0...v2.3.1

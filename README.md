@@ -85,7 +85,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://raw.githubus
 脚本依次做这些事：
 
 1. 检查系统里的 Python 3.6+，没有就通过系统包管理器（apt / dnf / yum / pacman / zypper / apk / xbps / `pkg` / `pkg_add` / `brew` / `winget` / `choco`）装上；
-2. 把最新版的 `minebbs_auto.py`、`config.example.json`、`config.schema.json` 下载到 `~/minebbs-auto`（Windows 为 `%USERPROFILE%\minebbs-auto`）；
+2. 把最新版的 `minebbs_auto.py`、`config.example.json`、`config.schema.json` 下载到 `~/minebbs-auto`（Windows 为 `%USERPROFILE%\minebbs-auto`），终端里显示进度条，完成后打印文件大小；
 3. 运行 `doctor` 做环境自检；
 4. 没有 Cookie 时直接进入向导，已有 Cookie 则跳过；
 5. 自动 `daemon start` 把后台守护进程跑起来，并打印面板和日志的打开命令。

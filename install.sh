@@ -29,6 +29,12 @@ DIR="${MINEBBS_DIR:-$HOME/minebbs-auto}"
 RUN_WIZARD=1
 START_DAEMON=1
 
+# 终端里画下载进度条；重定向或日志里只打静态文字
+TTY_UI=0
+if [ -t 1 ] && [ "${TERM:-}" != "dumb" ]; then
+    TTY_UI=1
+fi
+
 info() { printf '  %s\n' "$*"; }
 step() { printf '\n▸ %s\n' "$*"; }
 ok()   { printf '  ✓ %s\n' "$*"; }
@@ -161,22 +167,118 @@ with urllib.request.urlopen(req, timeout=20) as r, open(sys.argv[2], "wb") as f:
 PYEOF
 }
 
+file_size() {  # 文件大小（字节），文件还没建出来时输出 0 且不报错
+    if [ -f "$1" ]; then
+        s=$(wc -c < "$1" 2>/dev/null) || s=0
+        printf '%s' "$((s + 0))"
+    else
+        printf '0'
+    fi
+}
+
+human_size() {  # 字节数 → 198 KB / 1.2 MB
+    b="$1"
+    if [ "$b" -ge 1048576 ]; then
+        printf '%d.%d MB' $((b / 1048576)) $(( (b % 1048576) * 10 / 1048576 ))
+    elif [ "$b" -ge 1024 ]; then
+        printf '%d KB' $((b / 1024))
+    else
+        printf '%d B' "$b"
+    fi
+}
+
+url_size() {  # 取下载地址的文件大小（字节），取不到输出 0
+    n=""
+    if command -v curl >/dev/null 2>&1; then
+        n=$(curl -fsSIL --connect-timeout 15 --max-time 20 "$1" 2>/dev/null \
+            | grep -i '^content-length:' | tail -n 1 | cut -d: -f2 | tr -cd '0-9')
+    elif command -v wget >/dev/null 2>&1; then
+        n=$(wget --spider -S -T 15 -t 1 "$1" 2>&1 \
+            | grep -i '^ *content-length:' | tail -n 1 | cut -d: -f2 | tr -cd '0-9')
+    fi
+    if [ -z "$n" ] && [ -n "${PY:-}" ]; then
+        n=$("$PY" - "$1" 2>/dev/null <<'PYEOF'
+import sys, urllib.request
+try:
+    req = urllib.request.Request(sys.argv[1], method="HEAD",
+                                 headers={"User-Agent": "minebbs-auto-installer"})
+    with urllib.request.urlopen(req, timeout=15) as r:
+        print(r.headers.get("Content-Length", "0") or 0)
+except Exception:
+    print(0)
+PYEOF
+)
+    fi
+    printf '%s' "${n:-0}"
+}
+
+draw_bar() {  # 进度条：draw_bar 文件名 已下载字节 总字节
+    label="$1"; now="$2"; total="$3"
+    width=12
+    pct=-1; fill=0
+    if [ "$total" -gt 0 ]; then
+        pct=$((now * 100 / total))
+        [ "$pct" -gt 100 ] && pct=100
+        [ "$pct" -lt 0 ] && pct=0
+        fill=$((pct * width / 100))
+    fi
+    bar=""; i=0
+    while [ "$i" -lt "$width" ]; do
+        if [ "$i" -lt "$fill" ]; then bar="${bar}█"; else bar="${bar}░"; fi
+        i=$((i + 1))
+    done
+    if [ "$pct" -ge 0 ]; then
+        printf '\r  %s  %s %3d%%\033[K' "$label" "$bar" "$pct"
+    else
+        printf '\r  %s  %s  %s\033[K' "$label" "$bar" "$(human_size "$now")"
+    fi
+}
+
+fetch_show() {  # 带进度下载：fetch_show URL DEST 文件名；成功返回 0
+    url="$1"; dest="$2"; label="$3"
+    if [ "$TTY_UI" != "1" ]; then
+        info "下载 $label …"
+        fetch "$url" "$dest" && [ -s "$dest" ]
+        return $?
+    fi
+    total=$(url_size "$url")
+    [ -n "$total" ] || total=0
+    fetch "$url" "$dest" </dev/null >/dev/null 2>&1 &
+    dpid=$!
+    draw_bar "$label" 0 "$total"
+    while kill -0 "$dpid" 2>/dev/null; do
+        now=$(file_size "$dest")
+        draw_bar "$label" "$now" "$total"
+        sleep 0.15 2>/dev/null || sleep 1
+    done
+    wait "$dpid"
+    rc=$?
+    now=$(file_size "$dest")
+    if [ "$rc" -eq 0 ] && [ "$now" -gt 0 ]; then
+        draw_bar "$label" "$total" "$total"
+        printf '\r\033[K'
+        return 0
+    fi
+    printf '\r\033[K'
+    return 1
+}
+
 step "下载程序到 $DIR"
 mkdir -p "$DIR" || die "创建目录失败：$DIR"
 for f in $FILES; do
     tmp="$DIR/.$f.download"
-    if fetch "$REL_BASE/$f" "$tmp" && [ -s "$tmp" ]; then
+    if fetch_show "$REL_BASE/$f" "$tmp" "$f"; then
         mv -f "$tmp" "$DIR/$f"
-    elif fetch "$RAW_BASE/$f" "$tmp" && [ -s "$tmp" ]; then
+    elif fetch_show "$RAW_BASE/$f" "$tmp" "$f"; then
         mv -f "$tmp" "$DIR/$f"
     else
         rm -f "$tmp"
         die "下载失败：$f（检查网络能否访问 github.com）"
     fi
+    ok "$f（$(human_size "$(file_size "$DIR/$f")")）"
 done
 grep -q "MineBBS" "$DIR/minebbs_auto.py" || die "下载到的 minebbs_auto.py 不完整，请重试"
 chmod +x "$DIR/minebbs_auto.py" 2>/dev/null || true
-ok "minebbs_auto.py / config.example.json / config.schema.json"
 
 # ---------------------------------------------------------------------------
 # 3. 环境自检（程序不用装第三方包）

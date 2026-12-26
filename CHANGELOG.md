@@ -2,6 +2,18 @@
 
 格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [2.4.0] - 2026-12-26
+
+### 新增
+- `history [N] [--json]`：查看最近执行记录，按签到、红包、存银行、水楼一行汇总。
+- `cookie --check`：只检查当前保存的 Cookie 是否有效，不修改配置。
+- `autostart enable|disable|status`：配置开机自启。Termux 写 `~/.termux/boot/minebbs-auto.sh`（含 `termux-wake-lock`），Linux 写 systemd 用户服务并尝试启用，macOS 写 launchd plist，Windows 给出任务计划程序步骤。
+- `update [--check] [--force]`：从 GitHub 最新 Release 下载新版 `minebbs_auto.py`，校验大小、版本号和语法后原子替换；失败不动旧文件。
+
+### 改进
+- `install.sh` / `install.ps1` 增加 jsDelivr 镜像兜底：GitHub Release 和 `raw.githubusercontent.com` 都取不到时自动改从 `cdn.jsdelivr.net` 下载。
+- README、使用说明、方案与规范补上新命令与镜像用法。
+
 ## [2.3.7] - 2026-12-26
 
 ### 改进
@@ -122,6 +134,7 @@
 ### 新增
 - 每日签到、自动存银行、交互面板、`run` / `status` / `cookie` 命令。
 
+[2.4.0]: https://github.com/Caesar1486/minebbs-auto/compare/v2.3.7...v2.4.0
 [2.3.7]: https://github.com/Caesar1486/minebbs-auto/compare/v2.3.6...v2.3.7
 [2.3.6]: https://github.com/Caesar1486/minebbs-auto/compare/v2.3.5...v2.3.6
 [2.3.5]: https://github.com/Caesar1486/minebbs-auto/compare/v2.3.4...v2.3.5

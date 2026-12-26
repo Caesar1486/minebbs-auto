@@ -25,6 +25,10 @@ MineBBS 金粒管家 · minebbs_auto.py
     python3 minebbs_auto.py daemon stop    # 停止
     python3 minebbs_auto.py daemon status  # 看状态
     python3 minebbs_auto.py cookie "xf_user=...; xf_session=..."
+    python3 minebbs_auto.py cookie --check # 检查当前 Cookie 是否还有效
+    python3 minebbs_auto.py history        # 查看最近执行记录
+    python3 minebbs_auto.py autostart enable   # 配置开机自启
+    python3 minebbs_auto.py update         # 更新到 GitHub 最新 Release
     python3 minebbs_auto.py doctor         # 环境自检
     python3 minebbs_auto.py config         # 查看当前生效配置和每项说明
 
@@ -43,6 +47,7 @@ import os
 import random
 import re
 import select
+import shlex
 import shutil
 import subprocess
 import sys
@@ -54,7 +59,7 @@ import urllib.parse
 import urllib.request
 from datetime import datetime, timedelta
 
-VERSION = "2.3.7"
+VERSION = "2.4.0"
 BASE = "https://www.minebbs.com"
 
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -3224,6 +3229,310 @@ def daemon_stop():
 
 
 # ---------------------------------------------------------------------------
+# 更新 / 开机自启 / 历史记录
+# ---------------------------------------------------------------------------
+
+REPO = "Caesar1486/minebbs-auto"
+UPDATE_API = "https://api.github.com/repos/Caesar1486/minebbs-auto/releases/latest"
+UPDATE_ASSET = "https://github.com/Caesar1486/minebbs-auto/releases/latest/download/minebbs_auto.py"
+
+
+def _http_get_bytes(url, timeout=30, limit=4 * 1024 * 1024):
+    """用标准库下载 url（不带 Cookie），超过 limit 抛错。"""
+    req = urllib.request.Request(url, headers={"User-Agent": "minebbs-auto/" + VERSION})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        data = r.read(limit + 1)
+    if len(data) > limit:
+        raise ValueError("响应过大")
+    return data
+
+
+def _ver_tuple(s):
+    """'v2.4.0' → (2, 4, 0)，不够三位补 0。"""
+    nums = [int(x) for x in re.findall(r"\d+", str(s or ""))[:3]]
+    while len(nums) < 3:
+        nums.append(0)
+    return tuple(nums)
+
+
+def _check_update_payload(data, tag):
+    """校验下载到的 minebbs_auto.py：大小、关键标记、版本号和语法；返回版本号。"""
+    if len(data) < 20000:
+        raise ValueError("文件太小，不像完整程序")
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        raise ValueError("不是 UTF-8 文本")
+    if "MineBBS" not in text or "minebbs_auto" not in text:
+        raise ValueError("内容不像 minebbs_auto.py")
+    m = re.search(r'^VERSION\s*=\s*["\']([^"\']+)["\']', text, re.M)
+    if not m:
+        raise ValueError("找不到 VERSION")
+    ver = m.group(1)
+    want = str(tag or "").lstrip("vV")
+    if want and _ver_tuple(ver) != _ver_tuple(want):
+        raise ValueError("版本号对不上：文件是 v%s，Release 是 v%s" % (ver, want))
+    compile(text, "minebbs_auto.py", "exec")
+    return ver
+
+
+def _apply_update(data, path):
+    """原子替换程序文件：先写同目录临时文件，再 os.replace，保留可执行位。"""
+    tmp = path + ".update"
+    with open(tmp, "wb") as f:
+        f.write(data)
+    try:
+        os.chmod(tmp, os.stat(path).st_mode & 0o777)
+    except OSError:
+        pass
+    os.replace(tmp, path)
+
+
+def _autostart_kind():
+    """当前平台的开机自启方式：termux / systemd / launchd / unsupported。"""
+    if os.environ.get("TERMUX_VERSION") or os.path.isdir("/data/data/com.termux/files/usr"):
+        return "termux"
+    if sys.platform.startswith("linux"):
+        return "systemd"
+    if sys.platform == "darwin":
+        return "launchd"
+    return "unsupported"
+
+
+def _termux_boot_script(app_dir, python="python3"):
+    """Termux:Boot 启动脚本内容：申请唤醒锁后拉起守护进程。"""
+    log_path = os.path.join(os.path.expanduser("~"), ".termux", "boot", "minebbs-auto.log")
+    return (
+        "#!/data/data/com.termux/files/usr/bin/sh\n"
+        "# 由 minebbs_auto.py autostart enable 生成，重新执行会覆盖\n"
+        "termux-wake-lock 2>/dev/null\n"
+        "cd %s || exit 1\n"
+        "%s minebbs_auto.py daemon start >> %s 2>&1\n"
+        % (shlex.quote(app_dir), shlex.quote(python), shlex.quote(log_path))
+    )
+
+
+def _systemd_quote(s):
+    """systemd 单元里的路径参数：带空格或特殊字符时用双引号包起来。"""
+    return '"' + str(s).replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+def _systemd_unit(app_dir, python, script_path):
+    """Linux systemd 用户服务单元内容。"""
+    return (
+        "[Unit]\n"
+        "Description=MineBBS 金粒管家 (minebbs-auto)\n"
+        "After=network-online.target\n\n"
+        "[Service]\n"
+        "Type=simple\n"
+        "WorkingDirectory=%s\n"
+        "ExecStart=%s %s daemon run\n"
+        "Restart=on-failure\n"
+        "RestartSec=30\n"
+        "Environment=PYTHONUNBUFFERED=1\n\n"
+        "[Install]\n"
+        "WantedBy=default.target\n"
+        % (_systemd_quote(app_dir), _systemd_quote(python), _systemd_quote(script_path))
+    )
+
+
+def _launchd_plist(script_path, python):
+    """macOS launchd LaunchAgent plist 内容（bytes）。"""
+    import plistlib
+    app_dir = os.path.dirname(script_path)
+    return plistlib.dumps({
+        "Label": "com.minebbs-auto",
+        "ProgramArguments": [python, script_path, "daemon", "run"],
+        "WorkingDirectory": app_dir,
+        "RunAtLoad": True,
+        "KeepAlive": True,
+        "StandardOutPath": os.path.join(app_dir, "daemon.log"),
+        "StandardErrorPath": os.path.join(app_dir, "daemon.log"),
+    })
+
+
+def _autostart_path(kind):
+    """各平台开机自启文件落地路径。"""
+    if kind == "termux":
+        return os.path.join(os.path.expanduser("~"), ".termux", "boot", "minebbs-auto.sh")
+    if kind == "systemd":
+        return os.path.join(os.path.expanduser("~"), ".config", "systemd", "user", "minebbs-auto.service")
+    if kind == "launchd":
+        return os.path.join(os.path.expanduser("~"), "Library", "LaunchAgents", "com.minebbs-auto.plist")
+    return ""
+
+
+def cmd_history(args):
+    """`history [N]`：查看最近的执行记录（--json 输出原始 JSON）。"""
+    n = getattr(args, "limit", None) or 15
+    try:
+        n = max(1, min(200, int(n)))
+    except (TypeError, ValueError):
+        n = 15
+    recs = load_history(n)
+    if getattr(args, "json", False):
+        say(json.dumps(recs, ensure_ascii=False, indent=2))
+        return 0
+    if not recs:
+        say("还没有执行记录（跑一轮 run 或等守护执行后就有了）")
+        return 0
+    say("最近 %d 条执行记录（从旧到新）" % len(recs))
+    for r in recs:
+        ts0 = r.get("ts")
+        when = fmt_ts(ts0) if ts0 else (r.get("date") or "—")
+        parts = []
+        if r.get("signed"):
+            parts.append("签到 ✓")
+        red = float(r.get("red_earned") or 0)
+        if red > 0:
+            parts.append("红包 +%.2f" % red)
+        dep = float(r.get("deposited") or 0)
+        if dep > 0:
+            line = "存银行 %.2f" % dep
+            if r.get("deposit_after") is not None:
+                line += " → %.2f" % float(r.get("deposit_after"))
+            parts.append(line)
+        if r.get("water"):
+            parts.append("水楼 ✓")
+        if not parts:
+            parts.append("无新增")
+        say("  " + when + "  " + " · ".join(parts))
+    return 0
+
+
+def cmd_update(args):
+    """`update`：从 GitHub 最新 Release 取新版 minebbs_auto.py 并替换自身。"""
+    say("当前版本  v" + VERSION)
+    try:
+        rel = json.loads(_http_get_bytes(UPDATE_API).decode("utf-8"))
+    except Exception as e:  # noqa
+        say("✗ 查不到最新版本：%s" % e)
+        say("  可以手动重跑安装脚本：curl -fsSL https://raw.githubusercontent.com/%s/main/install.sh | sh" % REPO)
+        return 1
+    tag = str(rel.get("tag_name") or "").strip()
+    if not tag:
+        say("✗ Release 信息里没有版本号")
+        return 1
+    say("最新版本  " + tag)
+    newer = _ver_tuple(tag) > _ver_tuple(VERSION)
+    if not newer and not getattr(args, "force", False):
+        say("✓ 已经是最新版")
+        return 0
+    if getattr(args, "check", False):
+        say("有新版本可用：v%s → %s" % (VERSION, tag))
+        say("执行更新：python3 minebbs_auto.py update")
+        return 0
+    url = ""
+    for a in rel.get("assets") or []:
+        if isinstance(a, dict) and a.get("name") == "minebbs_auto.py" and a.get("browser_download_url"):
+            url = a["browser_download_url"]
+            break
+    url = url or UPDATE_ASSET
+    try:
+        raw = _http_get_bytes(url, limit=8 * 1024 * 1024)
+        ver = _check_update_payload(raw, tag)
+        _apply_update(raw, os.path.abspath(__file__))
+    except Exception as e:  # noqa
+        say("✗ 更新失败：%s" % e)
+        say("  旧版本没有动，可以手动重跑安装脚本")
+        return 1
+    say("✓ 已更新到 v%s" % ver)
+    if daemon_status().get("running"):
+        say("  守护进程还在跑旧版，重启后生效：python3 minebbs_auto.py daemon stop && python3 minebbs_auto.py daemon start")
+    return 0
+
+
+def cmd_autostart(args):
+    """`autostart enable|disable|status`：配置开机自启（Termux:Boot / systemd / launchd）。"""
+    act = args.action or "status"
+    kind = _autostart_kind()
+    if kind == "unsupported":
+        say("当前平台需要手动配置开机自启（Windows 用任务计划程序）：")
+        say("  程序填 pythonw.exe，参数填 minebbs_auto.py daemon run，起始位置填 %s" % APP_DIR)
+        return 1
+    path = _autostart_path(kind)
+    exists = os.path.exists(path)
+    label = {"termux": "Termux:Boot", "systemd": "systemd 用户服务", "launchd": "launchd"}[kind]
+    if act == "status":
+        say("开机自启（%s）：%s" % (label, "已配置" if exists else "未配置"))
+        say("  文件  " + path)
+        if kind == "systemd" and exists:
+            say("  启用  systemctl --user enable --now minebbs-auto")
+        return 0
+    if act == "enable":
+        try:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+        except OSError as e:
+            say("✗ 创建目录失败：%s" % e)
+            return 1
+        script = os.path.abspath(__file__)
+        if kind == "termux":
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(_termux_boot_script(APP_DIR))
+            os.chmod(path, 0o755)
+            say("✓ 已写入 Termux:Boot 启动脚本：" + path)
+            say("  装好 Termux:Boot 并打开过一次后，下次开机自动启动守护进程")
+        elif kind == "systemd":
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(_systemd_unit(APP_DIR, sys.executable, script))
+            ok = False
+            if shutil.which("systemctl"):
+                try:
+                    subprocess.call(["systemctl", "--user", "daemon-reload"],
+                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                    ok = subprocess.call(["systemctl", "--user", "enable", "--now", "minebbs-auto.service"]) == 0
+                except Exception:
+                    ok = False
+            say("✓ 已写入 systemd 用户服务：" + path)
+            if ok:
+                say("  已启用并启动")
+            else:
+                say("  手动启用：systemctl --user daemon-reload && systemctl --user enable --now minebbs-auto")
+        elif kind == "launchd":
+            with open(path, "wb") as f:
+                f.write(_launchd_plist(script, sys.executable))
+            if shutil.which("launchctl"):
+                try:
+                    subprocess.call(["launchctl", "unload", path],
+                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                    subprocess.call(["launchctl", "load", "-w", path])
+                except Exception:
+                    pass
+            say("✓ 已写入 launchd 配置：" + path)
+        say("  立即启动一次：python3 minebbs_auto.py daemon start")
+        return 0
+    if act == "disable":
+        if kind == "systemd" and shutil.which("systemctl"):
+            try:
+                subprocess.call(["systemctl", "--user", "disable", "--now", "minebbs-auto.service"],
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            except Exception:
+                pass
+        elif kind == "launchd" and shutil.which("launchctl"):
+            try:
+                subprocess.call(["launchctl", "unload", path],
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            except Exception:
+                pass
+        if exists:
+            try:
+                os.remove(path)
+            except OSError as e:
+                say("✗ 删除失败：%s" % e)
+                return 1
+        if kind == "systemd" and shutil.which("systemctl"):
+            try:
+                subprocess.call(["systemctl", "--user", "daemon-reload"],
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            except Exception:
+                pass
+        say("✓ 已关闭开机自启" + ("" if exists else "（本来就没配置）"))
+        return 0
+    say("用法：autostart enable | disable | status")
+    return 1
+
+
+# ---------------------------------------------------------------------------
 # 命令行
 # ---------------------------------------------------------------------------
 
@@ -3394,8 +3703,27 @@ def cmd_status(args):
 
 
 def cmd_cookie(args):
-    """`cookie "..."`：校验并保存新 Cookie，失败保留原配置。"""
+    """`cookie "..."` 校验并保存新 Cookie；`cookie --check` 只检查当前 Cookie。"""
     cfg = load_config()
+    if getattr(args, "check", False) and not args.raw:
+        if not cfg.get("cookies"):
+            say("✗ 还没配置 Cookie，先用 cookie \"...\" 或面板 [07] 写入")
+            return 3
+        try:
+            client = MineBBS(cfg)
+            html, snap = fetch_home(client)
+            client.sync_cookies()
+            say(f"✓ Cookie 有效，已登录：{snap['username']}")
+            return 0
+        except WafBlocked:
+            say("✗ 被 WAF 拦住：Cookie 里的 sl_* 可能过期，重新导出整串再写入")
+            return 2
+        except NotLoggedIn:
+            say("✗ 登录态失效：xf_user / xf_session 已过期，重新导出整串再写入")
+            return 3
+        except Exception as e:  # noqa
+            say(f"✗ 检查失败：{e}")
+            return 1
     pairs = App.parse_cookie_string(" ".join(args.raw))
     if not pairs:
         say("没解析出 cookie，格式：xf_user=...; xf_session=...")
@@ -3552,9 +3880,24 @@ def main():
     p_st = sub.add_parser("status", help="打印账户概览")
     p_st.set_defaults(func=cmd_status)
 
-    p_ck = sub.add_parser("cookie", help="更新登录 cookie")
-    p_ck.add_argument("raw", nargs="+", help='例如 "xf_user=...; xf_session=...; sl-session=..."')
+    p_hist = sub.add_parser("history", help="查看最近执行记录")
+    p_hist.add_argument("limit", nargs="?", type=int, default=15, help="显示最近多少条（默认 15，最多 200）")
+    p_hist.add_argument("--json", action="store_true", help="输出原始 JSON")
+    p_hist.set_defaults(func=cmd_history)
+
+    p_ck = sub.add_parser("cookie", help="更新或检查登录 Cookie")
+    p_ck.add_argument("--check", action="store_true", help="检查当前 config.json 里的 Cookie 是否有效")
+    p_ck.add_argument("raw", nargs="*", help='例如 "xf_user=...; xf_session=...; sl-session=..."')
     p_ck.set_defaults(func=cmd_cookie)
+
+    p_up = sub.add_parser("update", help="更新到 GitHub 最新 Release")
+    p_up.add_argument("--check", action="store_true", help="只检查有没有新版本，不下载")
+    p_up.add_argument("--force", action="store_true", help="即使版本号相同也重新下载")
+    p_up.set_defaults(func=cmd_update)
+
+    p_as = sub.add_parser("autostart", help="配置开机自启（Termux:Boot / systemd / launchd）")
+    p_as.add_argument("action", nargs="?", default="status", choices=["enable", "disable", "status"])
+    p_as.set_defaults(func=cmd_autostart)
 
     p_dm = sub.add_parser("daemon", help="全自动守护进程")
     p_dm.add_argument("action", nargs="?", default="status",
@@ -3577,6 +3920,8 @@ def main():
             say("  python3 minebbs_auto.py doctor   环境自检")
             say("  python3 minebbs_auto.py run      跑一轮每日流程")
             say("  python3 minebbs_auto.py status   账户概览")
+            say("  python3 minebbs_auto.py cookie --check   检查 Cookie 是否有效")
+            say("  python3 minebbs_auto.py update   更新到最新版")
             return 1
         try:
             App().loop()

@@ -16,6 +16,7 @@ $ErrorActionPreference = "Stop"
 $Repo = "Caesar1486/minebbs-auto"
 $RawBase = "https://raw.githubusercontent.com/$Repo/main"
 $RelBase = "https://github.com/$Repo/releases/latest/download"
+$MirrorBase = "https://cdn.jsdelivr.net/gh/$Repo@main"
 $Files = @("minebbs_auto.py", "config.example.json", "config.schema.json")
 
 if ($env:MINEBBS_DIR) { $Dir = $env:MINEBBS_DIR } else { $Dir = Join-Path $HOME "minebbs-auto" }
@@ -79,7 +80,7 @@ foreach ($f in $Files) {
     $dest = Join-Path $Dir $f
     $tmp = "$dest.download"
     $got = $false
-    foreach ($base in @($RelBase, $RawBase)) {
+    foreach ($base in @($RelBase, $RawBase, $MirrorBase)) {
         try {
             Invoke-WebRequest -Uri "$base/$f" -OutFile $tmp -UseBasicParsing -TimeoutSec 30
             if ((Test-Path $tmp) -and ((Get-Item $tmp).Length -gt 0)) {
@@ -91,7 +92,7 @@ foreach ($f in $Files) {
     }
     if (-not $got) {
         Remove-Item -Force -ErrorAction SilentlyContinue $tmp
-        Test-Fail "下载失败：$f（检查网络能否访问 github.com）"
+        Test-Fail "下载失败：$f（检查网络能否访问 github.com 或 cdn.jsdelivr.net）"
         return
     }
 }

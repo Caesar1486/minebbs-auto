@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """不联网的单元测试：python3 -m unittest discover -s tests -v"""
+import argparse
 import copy
 import http.server
+import json
 import os
+import re
 import sys
 import threading
 import time
@@ -651,6 +654,121 @@ class TestUrllibBackend(unittest.TestCase):
                 os.environ.pop("MINEBBS_HTTP", None)
             else:
                 os.environ["MINEBBS_HTTP"] = old
+
+
+class TestHistoryUpdateAutostart(unittest.TestCase):
+    """history / update / autostart / cookie --check 的离线测试。"""
+
+    def test_ver_tuple_and_compare(self):
+        self.assertEqual(ma._ver_tuple("v2.4.0"), (2, 4, 0))
+        self.assertEqual(ma._ver_tuple("2.4"), (2, 4, 0))
+        self.assertGreater(ma._ver_tuple("v2.4.0"), ma._ver_tuple("v2.3.7"))
+        self.assertFalse(ma._ver_tuple("v2.4.0") > ma._ver_tuple("2.4.0"))
+
+    def test_check_update_payload(self):
+        with open(ma.__file__, encoding="utf-8") as f:
+            src = f.read()
+        fake = re.sub(r'^VERSION = "[^"]+"', 'VERSION = "9.9.9"', src, count=1, flags=re.M)
+        self.assertEqual(ma._check_update_payload(fake.encode("utf-8"), "v9.9.9"), "9.9.9")
+        with self.assertRaises(ValueError):
+            ma._check_update_payload(fake.encode("utf-8"), "v9.9.8")
+        with self.assertRaises(ValueError):
+            ma._check_update_payload(b"too small", "v9.9.9")
+
+    def test_apply_update_replaces_atomically(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "minebbs_auto.py")
+            with open(path, "w", encoding="utf-8") as f:
+                f.write("old")
+            os.chmod(path, 0o755)
+            ma._apply_update(b"new-content", path)
+            with open(path, "rb") as f:
+                self.assertEqual(f.read(), b"new-content")
+            self.assertFalse(os.path.exists(path + ".update"))
+            self.assertTrue(os.stat(path).st_mode & 0o100)
+
+    def test_history_records(self):
+        import tempfile
+        old = ma.HISTORY_PATH
+        try:
+            with tempfile.TemporaryDirectory() as d:
+                ma.HISTORY_PATH = os.path.join(d, "history.jsonl")
+                with open(ma.HISTORY_PATH, "w", encoding="utf-8") as f:
+                    f.write(json.dumps({
+                        "ts": 1798256685, "date": "2026-12-26", "signed": True,
+                        "red_earned": 3.2, "deposited": 146.0, "deposit_after": 4967.0,
+                        "water": True,
+                    }, ensure_ascii=False) + "\n")
+                self.assertEqual(ma.cmd_history(argparse.Namespace(limit=5, json=True)), 0)
+                self.assertEqual(ma.cmd_history(argparse.Namespace(limit=5, json=False)), 0)
+                self.assertEqual(ma.load_history(5)[0]["signed"], True)
+        finally:
+            ma.HISTORY_PATH = old
+
+    def test_history_empty(self):
+        import tempfile
+        old = ma.HISTORY_PATH
+        try:
+            with tempfile.TemporaryDirectory() as d:
+                ma.HISTORY_PATH = os.path.join(d, "history.jsonl")
+                self.assertEqual(ma.cmd_history(argparse.Namespace(limit=5, json=False)), 0)
+        finally:
+            ma.HISTORY_PATH = old
+
+    def test_cookie_check_without_config(self):
+        import tempfile
+        old = ma.CONFIG_PATH
+        try:
+            with tempfile.TemporaryDirectory() as d:
+                ma.CONFIG_PATH = os.path.join(d, "config.json")
+                rc = ma.cmd_cookie(argparse.Namespace(check=True, raw=[]))
+                self.assertEqual(rc, 3)
+        finally:
+            ma.CONFIG_PATH = old
+
+    def test_termux_boot_script(self):
+        text = ma._termux_boot_script("/data/data/com.termux/files/home/minebbs-auto")
+        self.assertTrue(text.startswith("#!/data/data/com.termux/files/usr/bin/sh\n"))
+        self.assertIn("termux-wake-lock", text)
+        self.assertIn("cd /data/data/com.termux/files/home/minebbs-auto || exit 1", text)
+        self.assertIn("python3 minebbs_auto.py daemon start", text)
+        spaced = ma._termux_boot_script("/tmp/my app/minebbs-auto")
+        self.assertIn("cd '/tmp/my app/minebbs-auto'", spaced)
+
+    def test_systemd_unit(self):
+        unit = ma._systemd_unit("/home/u/minebbs-auto", "/usr/bin/python3",
+                                "/home/u/minebbs-auto/minebbs_auto.py")
+        self.assertIn('ExecStart="/usr/bin/python3" "/home/u/minebbs-auto/minebbs_auto.py" daemon run', unit)
+        self.assertIn("Restart=on-failure", unit)
+        self.assertIn("WantedBy=default.target", unit)
+
+    def test_launchd_plist(self):
+        import plistlib
+        data = ma._launchd_plist("/x/minebbs_auto.py", "/usr/bin/python3")
+        d = plistlib.loads(data)
+        self.assertEqual(d["Label"], "com.minebbs-auto")
+        self.assertEqual(d["ProgramArguments"][-2:], ["daemon", "run"])
+        self.assertTrue(d["RunAtLoad"])
+
+    def test_autostart_paths(self):
+        import tempfile
+        old = os.environ.get("HOME")
+        with tempfile.TemporaryDirectory() as d:
+            os.environ["HOME"] = d
+            try:
+                self.assertEqual(ma._autostart_path("termux"),
+                                 os.path.join(d, ".termux", "boot", "minebbs-auto.sh"))
+                self.assertEqual(ma._autostart_path("systemd"),
+                                 os.path.join(d, ".config", "systemd", "user", "minebbs-auto.service"))
+                self.assertEqual(ma._autostart_path("launchd"),
+                                 os.path.join(d, "Library", "LaunchAgents", "com.minebbs-auto.plist"))
+                self.assertEqual(ma._autostart_path("unsupported"), "")
+            finally:
+                if old is None:
+                    os.environ.pop("HOME", None)
+                else:
+                    os.environ["HOME"] = old
 
 
 if __name__ == "__main__":

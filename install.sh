@@ -23,6 +23,7 @@ set -u
 REPO="Caesar1486/minebbs-auto"
 RAW_BASE="https://raw.githubusercontent.com/$REPO/main"
 REL_BASE="https://github.com/$REPO/releases/latest/download"
+MIRROR_BASE="https://cdn.jsdelivr.net/gh/$REPO@main"
 FILES="minebbs_auto.py config.example.json config.schema.json"
 
 DIR="${MINEBBS_DIR:-$HOME/minebbs-auto}"
@@ -413,9 +414,11 @@ for f in $FILES; do
         mv -f "$tmp" "$DIR/$f"
     elif fetch_show "$RAW_BASE/$f" "$tmp" "$f"; then
         mv -f "$tmp" "$DIR/$f"
+    elif fetch_show "$MIRROR_BASE/$f" "$tmp" "$f"; then
+        mv -f "$tmp" "$DIR/$f"
     else
         rm -f "$tmp"
-        die "下载失败：$f（检查网络能否访问 github.com）"
+        die "下载失败：$f（检查网络能否访问 github.com 或 cdn.jsdelivr.net）"
     fi
     ok "$f（已下载完 · $(human_size "$(file_size "$DIR/$f")")）"
 done

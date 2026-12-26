@@ -36,6 +36,7 @@ New to Cookies? A Cookie is the login pass your browser keeps after you sign in 
 - **环境自检**：`doctor` 检查 Python 版本、终端、平台、HTTP 后端、目录和 Cookie 状态。
 - **交互面板**：账户概览、一键执行、红包巡检、水楼回帖、在线挂机、守护开关、更新 Cookie、偏好设置；44 列终端下盒子不折行。
 - **配置文件**：70 多项行为参数集中在 `config.json`，`python3 minebbs_auto.py config` 打印带批注的当前配置，`config.schema.json` 给编辑器提供悬浮提示与校验。
+- **维护命令**：`history` 看最近执行记录，`cookie --check` 检查 Cookie 是否有效，`autostart` 配置开机自启（Termux:Boot / systemd / launchd），`update` 从 GitHub 最新 Release 更新自身。
 
 ## 文档
 
@@ -68,6 +69,12 @@ New to Cookies? A Cookie is the login pass your browser keeps after you sign in 
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Caesar1486/minebbs-auto/main/install.sh | sh
+```
+
+如果 `raw.githubusercontent.com` 解析不了（部分移动网络会出现），把安装脚本地址换成 jsDelivr 镜像，脚本内部会自动走镜像下载文件：
+
+```bash
+curl -fsSL https://cdn.jsdelivr.net/gh/Caesar1486/minebbs-auto@main/install.sh | sh
 ```
 
 **Windows**（PowerShell）：
@@ -171,9 +178,13 @@ python3 minebbs_auto.py
 | `python3 minebbs_auto.py online [--beat]` | 看在线挂机状态；`--beat` 立刻发一次在线心跳 |
 | `python3 minebbs_auto.py status` | 打印账户概览（含在线挂机状态） |
 | `python3 minebbs_auto.py cookie "xf_user=...; xf_session=..."` | 更新 Cookie 并验证 |
+| `python3 minebbs_auto.py cookie --check` | 检查当前保存的 Cookie 是否还有效 |
+| `python3 minebbs_auto.py history [N] [--json]` | 查看最近 N 条执行记录（默认 15，最多 200） |
 | `python3 minebbs_auto.py daemon start\|stop\|status\|run\|log` | 管理后台守护进程 |
 | `python3 minebbs_auto.py config [--json]` | 打印当前生效配置和每项说明（`--json` 输出脱敏 JSON） |
 | `python3 minebbs_auto.py doctor [--no-install]` | 环境自检，默认缺依赖时自动安装 |
+| `python3 minebbs_auto.py autostart enable\|disable\|status` | 配置开机自启（Termux:Boot / systemd 用户服务 / launchd） |
+| `python3 minebbs_auto.py update [--check] [--force]` | 检查并从 GitHub 最新 Release 更新 `minebbs_auto.py` |
 
 ### 守护进程与开机自启
 
@@ -184,33 +195,18 @@ python3 minebbs_auto.py daemon log      # 看最近日志
 python3 minebbs_auto.py daemon stop     # 停止
 ```
 
-守护进程自己管时间，不需要 crontab。如果希望重启后自动拉起：
+守护进程自己管时间，不需要 crontab。希望重启后自动拉起，运行一条命令即可：
 
-**Termux（手机）**：装 Termux:Boot，建 `~/.termux/boot/minebbs.sh`
-
-```sh
-#!/data/data/com.termux/files/usr/bin/sh
-termux-wake-lock
-cd ~/minebbs-auto
-python3 minebbs_auto.py daemon start
+```bash
+python3 minebbs_auto.py autostart enable    # 写入并启用开机自启
+python3 minebbs_auto.py autostart status    # 看当前是否已配置
+python3 minebbs_auto.py autostart disable   # 关闭并删除配置
 ```
 
-**Linux（systemd）**：`~/.config/systemd/user/minebbs.service`
-
-```ini
-[Unit]
-Description=MineBBS credits daemon
-
-[Service]
-WorkingDirectory=%h/minebbs-auto
-ExecStart=/usr/bin/python3 %h/minebbs-auto/minebbs_auto.py run --jitter
-Restart=on-failure
-
-[Install]
-WantedBy=default.target
-```
-
-**Windows**：任务计划程序新建任务，程序填 `pythonw.exe`，参数填 `minebbs_auto.py run --jitter`，起始位置填项目目录。
+- **Termux（手机）**：写 `~/.termux/boot/minebbs-auto.sh`（带 `termux-wake-lock` + `daemon start`）。需要先从 F-Droid 装好 Termux:Boot 并打开过一次；荣耀 / 华为等系统再给 Termux 开「允许自启动」「后台活动」，电池优化改成「不允许优化」。
+- **Linux**：写 `~/.config/systemd/user/minebbs-auto.service`，并尝试 `systemctl --user enable --now minebbs-auto`；失败时会打印手动启用命令。
+- **macOS**：写 `~/Library/LaunchAgents/com.minebbs-auto.plist` 并用 `launchctl load -w` 加载。
+- **Windows**：按命令提示在任务计划程序里新建任务：程序填 `pythonw.exe`，参数填 `minebbs_auto.py daemon run`，起始位置填项目目录。
 
 ## 配置
 

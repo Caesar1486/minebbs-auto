@@ -212,25 +212,34 @@ PYEOF
     printf '%s' "${n:-0}"
 }
 
-draw_bar() {  # 进度条：draw_bar 文件名 已下载字节 总字节
-    label="$1"; now="$2"; total="$3"
-    width=12
-    pct=-1; fill=0
+spin_char() {  # 帧号 → 旋转一格：| / - \
+    case $(( $1 % 4 )) in
+        0) printf '|' ;;
+        1) printf '/' ;;
+        2) printf '-' ;;
+        *) printf '%s' '\' ;;
+    esac
+}
+
+draw_bar() {  # 进度行：draw_bar 文件名 已下载字节 总字节 帧号
+    label="$1"; now="$2"; total="$3"; frame="${4:-0}"
+    spin=$(spin_char "$frame")
+    dots=""
     if [ "$total" -gt 0 ]; then
         pct=$((now * 100 / total))
         [ "$pct" -gt 100 ] && pct=100
         [ "$pct" -lt 0 ] && pct=0
-        fill=$((pct * width / 100))
-    fi
-    bar=""; i=0
-    while [ "$i" -lt "$width" ]; do
-        if [ "$i" -lt "$fill" ]; then bar="${bar}█"; else bar="${bar}░"; fi
-        i=$((i + 1))
-    done
-    if [ "$pct" -ge 0 ]; then
-        printf '\r  %s  %s %3d%%\033[K' "$label" "$bar" "$pct"
+        # 前面按进度加小点：20% 一个，最多 5 个
+        n=$((pct * 5 / 100))
+        i=0
+        while [ "$i" -lt "$n" ]; do dots="${dots}·"; i=$((i + 1)); done
+        if [ -n "$dots" ]; then
+            printf '\r  %s %s %s (已下载 %d%%)\033[K' "$spin" "$dots" "$label" "$pct"
+        else
+            printf '\r  %s %s (已下载 %d%%)\033[K' "$spin" "$label" "$pct"
+        fi
     else
-        printf '\r  %s  %s  %s\033[K' "$label" "$bar" "$(human_size "$now")"
+        printf '\r  %s %s (已下载 %s)\033[K' "$spin" "$label" "$(human_size "$now")"
     fi
 }
 
@@ -245,17 +254,19 @@ fetch_show() {  # 带进度下载：fetch_show URL DEST 文件名；成功返回
     [ -n "$total" ] || total=0
     fetch "$url" "$dest" </dev/null >/dev/null 2>&1 &
     dpid=$!
-    draw_bar "$label" 0 "$total"
+    frame=0
+    draw_bar "$label" 0 "$total" 0
     while kill -0 "$dpid" 2>/dev/null; do
         now=$(file_size "$dest")
-        draw_bar "$label" "$now" "$total"
-        sleep 0.15 2>/dev/null || sleep 1
+        draw_bar "$label" "$now" "$total" "$frame"
+        frame=$((frame + 1))
+        sleep 0.1 2>/dev/null || sleep 1
     done
     wait "$dpid"
     rc=$?
     now=$(file_size "$dest")
     if [ "$rc" -eq 0 ] && [ "$now" -gt 0 ]; then
-        draw_bar "$label" "$total" "$total"
+        draw_bar "$label" "$now" "$total" "$frame"
         printf '\r\033[K'
         return 0
     fi
@@ -275,7 +286,7 @@ for f in $FILES; do
         rm -f "$tmp"
         die "下载失败：$f（检查网络能否访问 github.com）"
     fi
-    ok "$f（$(human_size "$(file_size "$DIR/$f")")）"
+    ok "$f（已下载完 · $(human_size "$(file_size "$DIR/$f")")）"
 done
 grep -q "MineBBS" "$DIR/minebbs_auto.py" || die "下载到的 minebbs_auto.py 不完整，请重试"
 chmod +x "$DIR/minebbs_auto.py" 2>/dev/null || true

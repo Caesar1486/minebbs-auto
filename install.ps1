@@ -16,13 +16,11 @@ $ErrorActionPreference = "Stop"
 $Repo = "Caesar1486/minebbs-auto"
 $RawBase = "https://raw.githubusercontent.com/$Repo/main"
 $RelBase = "https://github.com/$Repo/releases/latest/download"
-# jsDelivr 多节点兜底（@2 = 最新 2.x 标签）
-$MirrorBases = @(
-    "https://gcore.jsdelivr.net/gh/$Repo@2",
-    "https://cdn.jsdelivr.net/gh/$Repo@2",
-    "https://fastly.jsdelivr.net/gh/$Repo@2",
-    "https://testingcf.jsdelivr.net/gh/$Repo@2"
-)
+# jsDelivr 多节点兜底。具体版本标签在检查完 Python 后解析：优先取 jsDelivr
+# 元数据里的最新版本（精确标签 @vX.Y.Z），取不到才用兜底版本。
+$MirrorTagFallback = "v2.6.1"
+$MirrorHosts = @("cdn.jsdelivr.net", "gcore.jsdelivr.net", "fastly.jsdelivr.net", "testingcf.jsdelivr.net")
+$MirrorBases = @()
 $Files = @("minebbs_auto.py", "config.example.json", "config.schema.json")
 
 if ($env:MINEBBS_DIR) { $Dir = $env:MINEBBS_DIR } else { $Dir = Join-Path $HOME "minebbs-auto" }
@@ -78,6 +76,20 @@ if (-not $PyExe) {
 }
 $PyVer = & $PyExe @PyPre -c "import platform; print(platform.python_version())"
 Write-Ok "Python $PyVer（$PyExe $($PyPre -join ' ')）"
+
+$MirrorTag = $MirrorTagFallback
+try {
+    $meta = Invoke-RestMethod -Uri "https://data.jsdelivr.com/v1/packages/gh/$Repo" -TimeoutSec 8
+    $vers = @($meta.versions | ForEach-Object { [string]$_.version } | Where-Object { $_ -match '^\d+\.\d+\.\d+$' })
+    if ($vers.Count -gt 0) {
+        $latest = $vers | Sort-Object { [version]$_ } | Select-Object -Last 1
+        $MirrorTag = "v$latest"
+    }
+} catch { }
+foreach ($host in $MirrorHosts) {
+    $MirrorBases += "https://$host/gh/$Repo@$MirrorTag"
+}
+Write-Info "镜像版本：$MirrorTag"
 
 Write-Step "下载程序到 $Dir"
 New-Item -ItemType Directory -Force -Path $Dir | Out-Null

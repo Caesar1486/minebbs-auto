@@ -23,8 +23,11 @@ set -u
 REPO="Caesar1486/minebbs-auto"
 RAW_BASE="https://raw.githubusercontent.com/$REPO/main"
 REL_BASE="https://github.com/$REPO/releases/latest/download"
-# jsDelivr 多节点兜底（@2 = 最新 2.x 标签），某个节点被重置或缓存滞后时换下一个
-MIRROR_BASES="https://gcore.jsdelivr.net/gh/$REPO@2 https://cdn.jsdelivr.net/gh/$REPO@2 https://fastly.jsdelivr.net/gh/$REPO@2 https://testingcf.jsdelivr.net/gh/$REPO@2"
+# jsDelivr 多节点兜底。具体版本标签在检查完 Python 后解析：优先取 jsDelivr
+# 元数据里的最新版本（精确标签 @vX.Y.Z，各节点内容一致），取不到才用兜底版本。
+MIRROR_TAG_FALLBACK="v2.6.1"
+MIRROR_HOSTS="cdn.jsdelivr.net gcore.jsdelivr.net fastly.jsdelivr.net testingcf.jsdelivr.net"
+MIRROR_BASES=""
 FILES="minebbs_auto.py config.example.json config.schema.json"
 
 DIR="${MINEBBS_DIR:-$HOME/minebbs-auto}"
@@ -405,6 +408,33 @@ fetch_show() {  # 带进度下载：fetch_show URL DEST 文件名；成功返回
     printf '\033[?25h\r\033[K'
     return 1
 }
+
+MIRROR_TAG=""
+if [ -n "$PY" ] && command -v "$PY" >/dev/null 2>&1; then
+    MIRROR_TAG="$("$PY" - "$REPO" <<'PYEOF' 2>/dev/null || true
+import json, re, sys, urllib.request
+try:
+    url = "https://data.jsdelivr.com/v1/packages/gh/" + sys.argv[1]
+    req = urllib.request.Request(url, headers={"User-Agent": "minebbs-auto-installer"})
+    with urllib.request.urlopen(req, timeout=6) as r:
+        data = json.loads(r.read(300000).decode("utf-8"))
+    versions = [str(x.get("version") or "") for x in (data.get("versions") or []) if isinstance(x, dict)]
+    versions = [v for v in versions if re.match(r"^\d+\.\d+\.\d+$", v)]
+    if versions:
+        print("v" + max(versions, key=lambda v: tuple(int(n) for n in v.split(".")[:3])))
+except Exception:
+    pass
+PYEOF
+)"
+fi
+case "$MIRROR_TAG" in
+    v[0-9]*.[0-9]*.[0-9]*) ;;
+    *) MIRROR_TAG="$MIRROR_TAG_FALLBACK" ;;
+esac
+for host in $MIRROR_HOSTS; do
+    MIRROR_BASES="$MIRROR_BASES https://$host/gh/$REPO@$MIRROR_TAG"
+done
+MIRROR_BASES="${MIRROR_BASES# }"
 
 step "下载程序到 $DIR"
 COLS=$(term_cols)

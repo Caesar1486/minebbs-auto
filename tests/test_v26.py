@@ -18,6 +18,7 @@
 import argparse
 import builtins
 import copy
+import io
 import json
 import os
 import sys
@@ -1165,6 +1166,44 @@ class TestCliAndConfig(_Base):
 # ---------------------------------------------------------------------------
 # 随机脏输入：解析器不能崩
 # ---------------------------------------------------------------------------
+
+class TestUpdateMirrorTag(_Base):
+    def test_jsdelivr_latest_tag_uses_exact_version_not_stale_float_tag(self):
+        """jsDelivr 的 @2 浮动标签会缓存旧版；元数据拿到最新版后应走 @vX.Y.Z 精确地址。"""
+        def payload(v):
+            return ('#!/usr/bin/env python3\n# MineBBS minebbs_auto\nVERSION = "%s"\n' % v
+                    + "#" * 21000).encode("utf-8")
+
+        def fake_get(url, timeout=30, limit=4 * 1024 * 1024):
+            if "data.jsdelivr.com" in url:
+                return json.dumps({"versions": [
+                    {"version": "2.5.3"}, {"version": "2.6.2"}, {"version": "2.6.0"}]}).encode("utf-8")
+            if "github.com" in url:
+                raise OSError("github 不通")
+            if "@v2.6.2/" in url:
+                return payload("2.6.2")
+            if "@2/" in url:
+                return payload("2.5.1")
+            raise OSError("其他镜像超时")
+
+        with mock.patch.object(ma, "_http_get_bytes", fake_get):
+            self.assertEqual(ma._jsdelivr_latest_tag(), "v2.6.2")
+            urls = [u for _, u in ma._update_candidates()]
+            exact = next(i for i, u in enumerate(urls) if "@v2.6.2/" in u)
+            floating = next(i for i, u in enumerate(urls) if "@2/" in u)
+            self.assertLess(exact, floating)
+
+        args = argparse.Namespace(force=False, check=True)
+        buf = io.StringIO()
+        with mock.patch.object(ma, "VERSION", "2.6.0"), \
+                mock.patch.object(ma, "_http_get_bytes", fake_get), \
+                mock.patch("sys.stdout", buf):
+            rc = ma.cmd_update(args)
+        out = buf.getvalue()
+        self.assertEqual(rc, 0)
+        self.assertIn("最新版本  v2.6.2", out)
+        self.assertIn("v2.6.0 → v2.6.2", out)
+
 
 class TestParserFuzz(_Base):
     def test_parsers_never_raise_on_garbage(self):

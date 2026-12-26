@@ -6,50 +6,52 @@
 [![Python](https://img.shields.io/badge/Python-3.6%2B-3776AB?style=flat-square&logo=python&logoColor=white)](https://www.python.org)
 [![Platform](https://img.shields.io/badge/Platform-Linux%20%7C%20macOS%20%7C%20Windows%20%7C%20Termux%20%7C%20BSD-4CAF50?style=flat-square)](#环境要求)
 
-跑在终端里的 MineBBS 金粒管家：每日签到、自动存银行、全站巡检领红包、在官方水楼回帖、维持在线时长、盯 VIP 到期续费、看积分账本与资源销售、查社区提醒和排行榜，以及一个按随机时段调度这些任务的常驻守护进程。
+单文件终端工具，用于管理 MineBBS 账号的日常金粒与社区事务。功能覆盖每日签到、自动存银行、红包巡检、官方水楼回帖、在线时长心跳、VIP 到期续费、积分账本、社区提醒与排行、工具商店自动化，并提供按随机时段调度任务的常驻守护进程。
 
-整个程序就是 `minebbs_auto.py` 一个文件，Python 3.6 及以上可跑，装了 `requests` 会自动用它，没装走标准库 `urllib`。启动后是适配 40 列窄终端的交互面板：主菜单状态卡之外，还有一个 6 分页的账户中心（总览 / 账本 / VIP / 社区 / 排行 / 商店），带 24 位色卡片、渐变标题和逐步骤动画。第一次运行进入向导：说明 Cookie 怎么获取、当场验证，再询问常用开关；配置写入本地 `config.json`，权限 600。
+程序只有 `minebbs_auto.py` 一个文件，支持 Python 3.6 及以上：检测到 `requests` 时使用它，否则走标准库 `urllib`。启动后进入适配 40 列窄终端的交互面板，包含主菜单状态卡与六分页账户中心（总览 / 账本 / VIP / 社区 / 排行 / 商店），使用 24 位色卡片、渐变标题和分步回执。首次运行进入向导，验证 Cookie 后写入本地 `config.json`（权限 600）。
 
-行为参数集中在 `config.json`（附 JSON Schema 和逐项说明），保存即生效。守护进程用正态分布把每日任务落在设定时段里，白天每隔 45–110 分钟随机巡检一轮红包，每隔 3–6 分钟发一次在线心跳，静默时段同样保持在线。遇到雷池 WAF 挑战或登录失效时暂停，等下一个周期重试，并在日志里记录原因。
+行为参数集中在 `config.json`，附 JSON Schema 与逐项说明，保存后即生效。守护进程按正态分布安排每日任务，白天每隔 45–110 分钟巡检红包，在线心跳每 3–6 分钟一次，静默时段保持在线。遇到雷池 WAF 挑战或登录失效时暂停当前操作，按退避策略重试并记录原因。
 
 ## English
 
-**A terminal dashboard and resident daemon for MineBBS credits: sign-in, bank deposit, red-packet hunting, the official water-thread reply, online-time heartbeat, VIP renewal tracking, a credit ledger, community alerts, rankings, tool-shop automation and weekly reports.**
+**A single-file terminal dashboard and resident daemon for MineBBS credits and community tasks: sign-in, bank deposit, red-packet hunting, official water-thread replies, online-time heartbeat, VIP renewal tracking, credit ledger, community alerts, rankings, tool-shop automation and weekly reports.**
 
-The tool is a single Python file that runs on Python 3.6+ with no required third-party packages: it uses `requests` when installed and falls back to the standard library otherwise. Start it for an interactive panel with a six-page account center and a first-run wizard, or run `daemon start` to let it handle everything on a randomized schedule. Paid actions (auto VIP renewal, auto bump/highlight, auto transfer) are off by default, ask for confirmation, and respect daily budgets and balance reserves. Cookies are stored only in the local `config.json` (mode 600) and sent only to minebbs.com.
+`minebbs_auto.py` runs on Python 3.6+ without required dependencies: it uses `requests` when installed and falls back to the standard library otherwise. Launch it for an interactive panel with a six-page account center and first-run wizard, or run `daemon start` to schedule tasks in the background. Cookies are stored in local `config.json` (mode 600) and sent only to minebbs.com.
 
-One command installs everything: `curl -fsSL https://raw.githubusercontent.com/Caesar1486/minebbs-auto/main/install.sh | sh` (Windows PowerShell: `irm https://raw.githubusercontent.com/Caesar1486/minebbs-auto/main/install.ps1 | iex`). It checks Python, downloads the latest release to `~/minebbs-auto`, walks you through the Cookie wizard, and starts the daemon.
+Paid actions — auto VIP renewal, auto bump/highlight and auto transfer — are disabled by default. Enabling them requires confirmation, and each action is bounded by daily budgets, daily counts and a wallet reserve.
 
-It also keeps your account online: the forum counts online time from the gap between two visits, so a heartbeat page view every 3–6 minutes keeps the clock running. For a schedule instead, set `online.mode` to `schedule` and choose when to go online, how long to stay, and how long to rest before the next round.
+One command installs everything: `curl -fsSL https://raw.githubusercontent.com/Caesar1486/minebbs-auto/main/install.sh | sh` (Windows PowerShell: `irm https://raw.githubusercontent.com/Caesar1486/minebbs-auto/main/install.ps1 | iex`). The script checks Python 3.6+, downloads the latest release to `~/minebbs-auto`, runs an environment check, starts the Cookie wizard when needed, and launches the daemon.
 
-New to Cookies? A Cookie is the login pass your browser keeps after you sign in to minebbs.com, and the tool needs a copy of it to act as you. [docs/使用说明.md](docs/使用说明.md) §4 explains it in plain Chinese, with steps for desktop and phone.
+The daemon also keeps your account online: XenForo counts online time from the gap between two visits, so a page view every 3–6 minutes keeps the clock running. To use scheduled online windows instead, set `online.mode` to `schedule`.
+
+A Cookie is the login token your browser stores after signing in to minebbs.com. [docs/使用说明.md](docs/使用说明.md) §4 explains how to copy it on desktop and phone.
 
 ## 功能
 
-- **每日签到**：读取首页签到卡片状态，未签到则提交 `mjc-signin-form`，一次 +50 金粒。
-- **自动存银行**：签到后读取银行余额与钱包，按整数把零钱存进银行（可设置保留零钱），享 0.05% 日息复利。
-- **红包巡检**：站内多关键词轮换搜索 + 水区版块页轮转（40 页范围每轮翻 3 页）+ 最新回复列表，新旧红包帖都能翻到；发现 `openBonus` 表单就提交领取，用钱包前后差额判断是否真的领到，领过或领完的记下不再反复点。单轮默认 60 秒上限（`red_packet.scan_timeout_seconds`，0 = 不限），到点自动收工并提示本轮没有新红包，不会无限翻帖。
-- **官方水楼回帖**：只去版规指定的水楼帖，默认每天 1 帖、两次间隔至少 4 小时，文案从本地语料池随机挑，不重复。
-- **在线时长挂机**：每隔 3–6 分钟带 Cookie 轮流访问 `/`、`/whats-new/`、`/forums/water/`，论坛按相邻两次访问的间隔累计在线时长，默认 24 小时不断；也可以切换成按计划上下线（几点上线、挂多久、休息多久后再上）。
-- **守护进程**：每日任务在 `07:30–11:30` 窗口内按正态分布取时刻，红包巡检 45–110 分钟随机一次并避开 `00:30–07:00`，在线心跳全天照跑，日志超过 2MB 自动轮转。
-- **首次启动向导**：没有 Cookie 时自动进入，说明怎么拿、贴进去后立刻验证，再逐项问偏好并落盘。
-- **环境自检**：`doctor` 检查 Python 版本、终端、平台、HTTP 后端、目录和 Cookie 状态。
-- **交互面板**：主菜单状态卡显示钱包、银行、总资产、日息、签到、在线时长、VIP、社区未读与守护状态，空闲每 `ui.live_refresh_seconds` 秒静默拉一次最新数据后整帧重画，平时不按固定间隔刷屏；终端行数不够（< 38 行）或完整帧装不下的自动切换成单张「今日状态」紧凑卡，20 行左右也能完整显示菜单，整帧一次写出并清掉回滚缓冲，不会留下半帧残影。主菜单支持 `1-9` 数字键直达，`↑` `↓` 或 `j` `k` 移动。
-- **账户中心（6 分页看板）**：`[04]` 进入后按 `←` `→` / `h` `l` / `Tab` 切页，`r` 刷新、`q` 返回。
-  - **总览**：钱包、银行、日息、签到、在线、社区与守护状态一屏看全；
+- **每日签到**：读取首页签到卡片状态，未签到时提交 `mjc-signin-form`，单次 +50 金粒。
+- **自动存银行**：签到、红包巡检、面板启动与刷新后按 `bank.auto_deposit` 把整数余额转入银行；`bank.deposit_reserve` 控制钱包保留零钱，设为 0 时仅保留不足 1 金粒的零头。日息 0.05%，复利结算。
+- **红包巡检**：站内多关键词轮换搜索、水区版块页轮转（40 页范围每轮翻 3 页）与最新回复列表三路发现，新旧红包帖均可覆盖。发现 `openBonus` 表单后提交领取，以钱包前后差额确认到账；已检查与已领记录写入状态文件，避免重复提交。单轮默认 60 秒上限（`red_packet.scan_timeout_seconds`，0 = 不限），到点收工并输出本轮结果。
+- **官方水楼回帖**：只回复版规指定的水楼帖，默认每天 1 帖、间隔至少 4 小时；回复内容从本地语料池随机抽取并做近期去重。
+- **在线时长挂机**：每 3–6 分钟带 Cookie 轮流访问 `/`、`/whats-new/`、`/forums/water/`。论坛按相邻两次访问的间隔累计在线时长，默认 24 小时保持在线；也可切换为按计划上下线（上线时刻、在线时长、休息时长）。
+- **守护进程**：每日任务在 `07:30–11:30` 窗口内按正态分布取时刻；红包巡检每 45–110 分钟随机一次，避开 `00:30–07:00`；在线心跳全天运行；`daemon.log` 超过 2MB 自动轮转。
+- **首次启动向导**：未配置 Cookie 时自动进入，说明获取方式并当场验证，再逐项询问常用偏好后保存。
+- **环境自检**：`doctor` 检查 Python 版本、终端、平台、HTTP 后端、目录与 Cookie 状态。
+- **交互面板**：主菜单状态卡显示钱包、银行、总资产、日息、签到、在线时长、VIP、社区未读与守护状态。空闲时按 `ui.live_refresh_seconds` 拉取最新数据并整帧重绘，按键立即响应；终端低于 38 行或完整帧超高时自动切换为单张「今日状态」紧凑卡，20 行左右仍显示完整菜单。整帧一次写出并清空回滚缓冲。主菜单支持 `1-9` 数字键直达，`↑` `↓` 或 `j` `k` 移动。
+- **账户中心（6 分页看板）**：`[04]` 进入，`←` `→` / `h` `l` / `Tab` 切页，`r` 刷新，`q` 返回。
+  - **总览**：钱包、银行、日息、签到、在线、VIP、社区与守护状态集中展示；
   - **账本**：按事件汇总金粒流水与资源销售收入，`c` 导出 CSV 到 `exports/`；
-  - **VIP**：显示 VIP 状态、到期倒计时与自动续费开关，`v` 可直接切换（需确认）；
-  - **社区**：未读提醒、最近私信、我的资源概要，一眼看到有没有人回复或发来消息；
-  - **排行**：按金粒、发帖、资源等维度看榜单，`↑` `↓` 换维度；
-  - **商店**：工具商店商品与背包，`b` 可直接购买当前选中商品（需确认，扣费前检查余额保留线）；`d` 在任何页可快捷存银行。
-- **VIP 与自动续费**：读取 `/account/upgrades` 的会员状态与到期时间；开启 `vip.auto_renew` 后，一轮任务开始时会先检查是否进入续费提醒窗口（默认到期前 2 天），余额够且不低于保留线就自动续费，续完重新拉取状态；同一天只自动续一次，遇到 WAF 或异常不占用当天重试机会。
-- **积分账本与资源销售统计**：翻 `/credits/transactions/` 多页流水，按签到、红包、资源出售、银行存取、转账等事件汇总，统计资源销售收入与占比；支持 `ledger --csv` 导出。
-- **社区互动与提醒**：抓取 `/account/alerts` 未读提醒、最近私信、我的资源列表；`rank` 支持按金粒、发帖、资源等维度看榜单；可生成最近 N 天周报（支持 `report --offline` 只用本地流水）。
-- **工具商店与自动顶贴/高亮**：解析 `/tool-shop/` 商品列表、背包与购买表单；`shop buy <id>` 手动购买；开启 `shop.auto_bump` / `shop.auto_highlight` 后按各自预算每天给指定主题顶贴或高亮，预算分开记账，余额低于保留线自动跳过。
-- **取款与自动转账**：`withdraw` 从银行取回指定金额（支持 `--all` 和 `--dry-run`）；`vip` 可管理续费；`transfer` 给指定用户转账（需确认）；开启 `transfer.auto_enabled` 后可按每天次数与限额自动转给收款人列表。
-- **自动任务统一入口**：`run` / 守护进程 / 面板一键执行开始时，会按配置依次处理 VIP 自动续费、自动转账、自动顶贴与高亮；每步都有步骤回执，写操作默认关闭，开启时在设置页要二次确认并提示预算与收款人配置。
-- **配置文件**：111 项行为参数集中在 `config.json`，`python3 minebbs_auto.py config` 打印带批注的当前配置，`config --set key=value` 可直接改单项并落盘，`config.schema.json` 给编辑器提供悬浮提示与校验。
-- **维护命令**：`history` 看最近执行记录，`cookie --check` 检查 Cookie 是否有效，`autostart` 配置开机自启（Termux:Boot / systemd / launchd），`update` 从 GitHub 最新 Release 更新自身；GitHub 不通时依次取 4 个 jsDelivr 节点，比较版本后选最新的，某个节点缓存滞后不会误报或降级。
+  - **VIP**：显示会员状态、到期倒计时与自动续费状态，`v` 切换自动续费（需确认）；
+  - **社区**：未读提醒、最近私信与我的资源概要；
+  - **排行**：按金粒、发帖、资源等维度查看榜单，`↑` `↓` 切换；
+  - **商店**：工具商店商品与背包，`b` 购买当前选中商品（需确认并检查余额保留线）；`d` 在任意分页快捷存银行。
+- **VIP 与自动续费**：读取 `/account/upgrades` 的会员状态与到期时间。开启 `vip.auto_renew` 后，在面板启动、一键执行和每日流程开头检查续费窗口（默认到期前 2 天）；余额满足保留线时自动续费并刷新状态。同一天只自动续一次，WAF 或异常不写入当天完成标记。
+- **积分账本与资源销售统计**：翻阅 `/credits/transactions/` 多页流水，按签到、红包、资源出售、银行存取、转账等事件汇总，统计资源销售收入与占比；`ledger --csv` 导出明细。
+- **社区互动与提醒**：抓取 `/account/alerts` 未读提醒、最近私信、我的资源列表；`rank` 支持多维度榜单；`report` 生成最近 N 天周报，`--offline` 仅使用本地流水。
+- **工具商店与自动顶贴 / 高亮**：解析 `/tool-shop/` 商品列表、背包与购买表单；`shop buy <id>` 手动购买。开启 `shop.auto_bump` / `shop.auto_highlight` 后，按主题每天尝试一次，顶贴与高亮各自设置每日预算，余额低于保留线时跳过。
+- **取款与转账**：`withdraw` 从银行取回指定金额，支持 `--all` 与 `--dry-run`；`transfer` 向指定用户转账（需确认）。开启 `transfer.auto_enabled` 后，按收款人列表、单次金额、每日次数与保留线自动转账。
+- **自动任务入口**：`run`、守护进程与面板一键执行在开头按配置处理 VIP 自动续费、自动转账、自动顶贴与高亮，每步输出回执。写操作默认关闭，在设置页开启时需二次确认并显示预算、收款人与主题配置提示。
+- **配置文件**：111 项行为参数集中在 `config.json`。`config` 打印带批注的当前配置，`config --set key=value` 修改单项并保存，`config.schema.json` 为编辑器提供补全与校验。
+- **维护命令**：`history` 查看执行记录，`cookie --check` 检查 Cookie 状态，`autostart` 配置开机自启（Termux:Boot / systemd / launchd），`update` 获取新版本：优先读取 GitHub Release；GitHub 不可达时从 jsDelivr 元数据解析最新版本，依次尝试四个精确版本节点，并采用版本号最高且不低于当前的载荷。
 
 ## 文档
 
@@ -70,7 +72,7 @@ New to Cookies? A Cookie is the login pass your browser keeps after you sign in 
 | **FreeBSD / OpenBSD** | 全部功能（命令行与守护） | 系统自带 sh；安装脚本用 `pkg` / `pkg_add` 装 Python |
 | **Android · Pydroid 3**（Python 编译器 App） | **只支持一次性命令**：`doctor`、`run`、`scan`、`water`、`online --beat`、`status`；**不能跑交互面板、后台守护、在线挂机** | 在 Google Play 搜 Pydroid 3；程序文件用下面「手动下载」里的直链 |
 
-原因：交互面板要真正的终端（termios / msvcrt 读键和 ANSI 画面），Pydroid 3 的图形控制台不是 TTY，会提示「交互面板要在真正的终端里跑」；后台守护要脱离终端常驻，Pydroid 3 是普通 App，切后台会被系统冻结或杀掉。临时看账户、手动跑一轮用 Pydroid 3 可以；每天签到、24 小时在线请用 Termux。
+交互面板依赖真实终端（termios / msvcrt 读键与 ANSI 画面），Pydroid 3 的图形控制台不是 TTY，会提示「交互面板要在真正的终端里跑」；后台守护需要脱离终端常驻，而 Pydroid 3 作为普通 App 在切后台后会被系统冻结或结束。临时查看账户或手动跑一轮可使用 Pydroid 3；每日签到与 24 小时在线建议使用 Termux。
 
 ## 安装
 
@@ -84,10 +86,10 @@ New to Cookies? A Cookie is the login pass your browser keeps after you sign in 
 curl -fsSL https://raw.githubusercontent.com/Caesar1486/minebbs-auto/main/install.sh | sh
 ```
 
-如果 `raw.githubusercontent.com` 解析不了（部分移动网络会出现），把安装脚本地址换成 jsDelivr 镜像，脚本内部会自动依次尝试 gcore / cdn / fastly / testingcf 节点下载文件：
+如果 `raw.githubusercontent.com` 解析不了（部分移动网络会出现），可改用 jsDelivr 镜像。下面的地址带当前版本标签，各节点内容一致；安装脚本内部会解析最新版本并依次尝试四个精确版本节点：
 
 ```bash
-curl -fsSL https://cdn.jsdelivr.net/gh/Caesar1486/minebbs-auto@2/install.sh | sh
+curl -fsSL https://cdn.jsdelivr.net/gh/Caesar1486/minebbs-auto@v2.6.1/install.sh | sh
 ```
 
 **Windows**（PowerShell）：
@@ -179,7 +181,7 @@ python3 minebbs_auto.py
 | 05 全自动守护 | 启动 / 停止守护进程，查看运行日志 |
 | 06 在线挂机 | 看挂机状态、立刻发一次心跳、开关挂机、设置上下线计划 |
 | 07 更新 Cookie | 粘贴新的整串 Cookie 并验证保存 |
-| 08 偏好设置 | 三组 18 项：日常（存银行、留零钱、水楼、红包、巡检间隔与上限）、自动任务（VIP 续费、自动转账、自动顶贴、自动高亮，开启需确认）、账本 / 排行；时间字段严格按 `HH:MM` 校验 |
+| 08 偏好设置 | 三组 18 项：日常（存银行、留零钱、水楼、红包、巡检间隔与上限）、自动任务（VIP 续费、自动转账、自动顶贴、自动高亮，开启需确认）、账本 / 排行；时间字段按 `HH:MM` 格式校验 |
 | 09 退出 | 退出面板 |
 
 ### 命令行
@@ -207,7 +209,7 @@ python3 minebbs_auto.py
 | `python3 minebbs_auto.py config [--json] [--set key=value ...]` | 打印当前生效配置和每项说明（`--json` 输出脱敏 JSON）；`--set` 直接改单项并保存，拒绝 `cookies*` 与未知键 |
 | `python3 minebbs_auto.py doctor [--no-install]` | 环境自检，默认缺依赖时自动安装 |
 | `python3 minebbs_auto.py autostart enable\|disable\|status` | 配置开机自启（Termux:Boot / systemd 用户服务 / launchd） |
-| `python3 minebbs_auto.py update [--check] [--force]` | 检查并更新 `minebbs_auto.py`：GitHub Release 优先，不通时试 4 个 jsDelivr 节点并取最高版本；任何来源版本低于当前都拒绝，`--force` 也不会降级 |
+| `python3 minebbs_auto.py update [--check] [--force]` | 检查并更新 `minebbs_auto.py`：优先请求 GitHub Release，不通时从 jsDelivr 元数据解析最新版本并尝试四个精确版本节点，采用版本号最高且不低于当前的载荷；`--force` 同样拒绝降级 |
 
 ### 守护进程与开机自启
 
@@ -267,13 +269,13 @@ python3 minebbs_auto.py autostart disable   # 关闭并删除配置
 
 ## 已知限制
 
-- 雷池 WAF 的 `sl_jwt_session` 大约 1 小时过期；论坛登录态也可能因改密码、在别处退出或被要求邮箱两步验证而失效。遇到时在浏览器重新登录或过验证，再按「Cookie 是什么」一节把新的 Cookie 贴进面板 `[07]` 或 `cookie` 子命令。在线心跳同样会被拦下：守护进程记一行日志，按 `daemon.auth_retry_minutes`（默认 30 分钟）退避重试，更新 Cookie 后自动接着挂。
-- 在线时长按「相邻两次访问的间隔」累计，心跳间隔必须明显小于论坛的判定阈值；默认 3–6 分钟一次，不要将 `online.heartbeat_max` 调到 15 分钟以上。
-- 红包巡检跳过有口令或条件的帖子；已领过或已领完的帖子页面仍可能显示表单，程序以钱包差额判断，将其记入已检查、隔 `recheck_hours` 再看。
-- 取款、购买、续费、转账、提醒 / 私信 / 我的资源等新页面解析按现有页面结构做了容错（找不到表单或入口时跳过并说明原因，不盲提交）；站点改版后可能需要更新对应路径或选择器。
-- 自动续费、自动转账、自动顶贴 / 高亮属于会花金粒的写操作，默认全部关闭；开启前请先确认余额保留线、预算、收款人和主题配置，所有手动写命令也都要 `--yes` 或交互确认。
-- 水楼回帖不增加金粒（论坛流水里没有对应记录），该功能用于满足水区版规的活跃要求。
-- Windows 下 `daemon start` 会用同目录的 `pythonw.exe` 拉起守护进程，关掉终端窗口不影响运行；如果异常退出，可能需要在任务管理器结束残留进程或手动删除 `daemon.pid`。
+- 雷池 WAF 的 `sl_jwt_session` 约 1 小时过期；论坛登录态也可能因改密码、异地退出或邮箱两步验证失效。此时在浏览器重新登录或完成验证，再通过面板 `[07]` 或 `cookie` 子命令更新 Cookie。在线心跳被拦截时，守护进程记录日志并按 `daemon.auth_retry_minutes`（默认 30 分钟）退避重试，更新 Cookie 后下一轮恢复。
+- 在线时长按相邻两次访问的间隔累计，心跳间隔需明显小于论坛判定阈值；默认 3–6 分钟，`online.heartbeat_max` 建议保持在 15 分钟以内。
+- 红包巡检仅处理公开可领的帖子，带口令或条件的帖子会跳过。已领过或已领完的帖子页面仍可能保留表单，程序以钱包差额判断，并记录到已检查列表，间隔 `recheck_hours` 后再查。
+- 取款、购买、续费、转账、提醒、私信与资源页依据页面表单和结构识别，缺少入口时跳过并输出原因；站点改版后需要更新配置中的对应路径。
+- 自动续费、自动转账、自动顶贴 / 高亮会消耗金粒，默认全部关闭。开启前请确认余额保留线、预算、收款人与主题配置；手动写命令需 `--yes` 或交互确认。
+- 水楼回帖不增加金粒（论坛流水无对应记录），用于满足水区版规的活跃要求。
+- Windows 下 `daemon start` 使用同目录的 `pythonw.exe` 启动守护进程，关闭终端窗口不影响运行；异常退出后可在任务管理器结束残留进程，或删除 `daemon.pid`。
 
 ## 更新记录
 

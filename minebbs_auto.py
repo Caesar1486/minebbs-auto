@@ -59,7 +59,7 @@ import urllib.parse
 import urllib.request
 from datetime import datetime, timedelta
 
-VERSION = "2.6.0"
+VERSION = "2.6.1"
 BASE = "https://www.minebbs.com"
 
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -6355,13 +6355,53 @@ def daemon_stop():
 
 REPO = "Caesar1486/minebbs-auto"
 UPDATE_ASSET = "https://github.com/Caesar1486/minebbs-auto/releases/latest/download/minebbs_auto.py"
-UPDATE_MIRRORS = (
-    "https://cdn.jsdelivr.net/gh/Caesar1486/minebbs-auto@2/minebbs_auto.py",
-    "https://gcore.jsdelivr.net/gh/Caesar1486/minebbs-auto@2/minebbs_auto.py",
-    "https://fastly.jsdelivr.net/gh/Caesar1486/minebbs-auto@2/minebbs_auto.py",
-    "https://testingcf.jsdelivr.net/gh/Caesar1486/minebbs-auto@2/minebbs_auto.py",
+MIRROR_HOSTS = (
+    "cdn.jsdelivr.net",
+    "gcore.jsdelivr.net",
+    "fastly.jsdelivr.net",
+    "testingcf.jsdelivr.net",
 )
-UPDATE_MIRROR = UPDATE_MIRRORS[0]  # 兼容旧引用；实际逐个镜像比较版本
+# 兜底用的 @2 浮动标签；各节点对它的缓存更新时间不一致，只在取不到精确版本时使用
+UPDATE_MIRRORS = tuple(
+    "https://%s/gh/%s@2/minebbs_auto.py" % (host, REPO) for host in MIRROR_HOSTS
+)
+UPDATE_MIRROR = UPDATE_MIRRORS[0]  # 兼容旧引用
+
+
+def _jsdelivr_latest_tag(timeout=6):
+    """向 jsDelivr 元数据接口取最新发布版本（如 v2.6.1）；失败返回空串。
+
+    镜像的 @2 浮动标签在不同节点上可能缓存着不同旧版本，直接比 @2 会漏掉
+    新版本；改用精确版本标签（@vX.Y.Z）后四个节点返回同一份文件。
+    """
+    url = "https://data.jsdelivr.com/v1/packages/gh/" + REPO
+    data = json.loads(_http_get_bytes(url, timeout=timeout, limit=512 * 1024).decode("utf-8"))
+    versions = []
+    for item in data.get("versions") or []:
+        ver = str(item.get("version") or "") if isinstance(item, dict) else ""
+        if re.match(r"^\d+\.\d+\.\d+$", ver):
+            versions.append(ver)
+    if not versions:
+        return ""
+    return "v" + max(versions, key=_ver_tuple)
+
+
+def _update_candidates():
+    """返回更新候选列表：(标签, URL)。精确版本镜像排在浮动标签前面。"""
+    candidates = [("GitHub", UPDATE_ASSET)]
+    try:
+        tag = _jsdelivr_latest_tag()
+    except Exception:  # noqa
+        tag = ""
+    if tag:
+        for host in MIRROR_HOSTS:
+            candidates.append((
+                "jsDelivr %s @%s" % (host, tag),
+                "https://%s/gh/%s@%s/minebbs_auto.py" % (host, REPO, tag),
+            ))
+    for i, url in enumerate(UPDATE_MIRRORS, 1):
+        candidates.append(("镜像%d" % i, url))
+    return candidates
 
 
 def _http_get_bytes(url, timeout=30, limit=4 * 1024 * 1024):
@@ -6949,9 +6989,7 @@ def cmd_update(args):
     ver = ""
     last_err = ""
     best = None
-    candidates = [("GitHub", UPDATE_ASSET)] + [
-        ("镜像%d" % i, u) for i, u in enumerate(UPDATE_MIRRORS, 1)
-    ]
+    candidates = _update_candidates()
     for label, url in candidates:
         try:
             data = _http_get_bytes(url, timeout=20, limit=8 * 1024 * 1024)

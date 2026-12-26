@@ -54,7 +54,7 @@ import urllib.parse
 import urllib.request
 from datetime import datetime, timedelta
 
-VERSION = "2.3.1"
+VERSION = "2.3.2"
 BASE = "https://www.minebbs.com"
 
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -2873,6 +2873,30 @@ def _pid_ok(pid):
     """这个 PID 对应的进程还活着吗。"""
     if not pid or pid <= 0:
         return False
+    if os.name == "nt":
+        # Windows 的 os.kill(pid, 0) 会调 TerminateProcess 直接把进程杀掉，探活得走 OpenProcess
+        try:
+            import ctypes
+            kernel32 = ctypes.windll.kernel32
+            OpenProcess = kernel32.OpenProcess
+            OpenProcess.argtypes = [ctypes.c_ulong, ctypes.c_int, ctypes.c_ulong]
+            OpenProcess.restype = ctypes.c_void_p
+            GetExitCodeProcess = kernel32.GetExitCodeProcess
+            GetExitCodeProcess.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_ulong)]
+            CloseHandle = kernel32.CloseHandle
+            CloseHandle.argtypes = [ctypes.c_void_p]
+            h = OpenProcess(0x1000, 0, int(pid))  # PROCESS_QUERY_LIMITED_INFORMATION
+            if not h:
+                return False
+            try:
+                code = ctypes.c_ulong()
+                if not GetExitCodeProcess(h, ctypes.byref(code)):
+                    return False
+                return code.value == 259  # STILL_ACTIVE
+            finally:
+                CloseHandle(h)
+        except Exception:
+            return False
     try:
         os.kill(pid, 0)
         return True

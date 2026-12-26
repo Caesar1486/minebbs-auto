@@ -18,7 +18,7 @@
 
 The tool is a single Python file that runs on Python 3.6+ with no required third-party packages: it uses `requests` when installed and falls back to the standard library otherwise. Start it for an interactive panel with a first-run wizard, or run `daemon start` to let it handle everything on a randomized schedule. Cookies are stored only in the local `config.json` (mode 600) and sent only to minebbs.com.
 
-One command installs everything: `curl -fsSL https://raw.githubusercontent.com/Caesar1486/minebbs-auto/main/install.sh | sh` (Windows PowerShell: `irm https://raw.githubusercontent.com/Caesar1486/minebbs-auto/main/install.ps1 | iex`). It checks Python, downloads the latest release to `~/minebbs-auto`, installs the dependency, walks you through the Cookie wizard, and starts the daemon.
+One command installs everything: `curl -fsSL https://raw.githubusercontent.com/Caesar1486/minebbs-auto/main/install.sh | sh` (Windows PowerShell: `irm https://raw.githubusercontent.com/Caesar1486/minebbs-auto/main/install.ps1 | iex`). It checks Python, downloads the latest release to `~/minebbs-auto`, walks you through the Cookie wizard, and starts the daemon.
 
 It also keeps your account online: the forum counts online time from the gap between two visits, so a heartbeat page view every 3–6 minutes keeps the clock running. For a schedule instead, set `online.mode` to `schedule` and choose when to go online, how long to stay, and how long to rest before the next round.
 

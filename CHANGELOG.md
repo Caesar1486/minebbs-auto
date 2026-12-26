@@ -2,6 +2,14 @@
 
 格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [2.3.2] - 2026-12-26
+
+### 修复
+- Windows 下 `daemon start` / `daemon status` 会把正在跑的守护进程直接结束：Windows 的 `os.kill(pid, 0)` 实际调用 `TerminateProcess`，不能拿来探活。`_pid_ok` 在 Windows 上改用 `OpenProcess` + `GetExitCodeProcess` 判断进程是否还在。
+
+### 文档
+- README 英文简介去掉多余的“installs the dependency”，程序本身零第三方依赖。
+
 ## [2.3.1] - 2026-12-26
 
 ### 文档
@@ -81,6 +89,7 @@
 ### 新增
 - 每日签到、自动存银行、交互面板、`run` / `status` / `cookie` 命令。
 
+[2.3.2]: https://github.com/Caesar1486/minebbs-auto/compare/v2.3.1...v2.3.2
 [2.3.1]: https://github.com/Caesar1486/minebbs-auto/compare/v2.3.0...v2.3.1
 [2.3.0]: https://github.com/Caesar1486/minebbs-auto/compare/v2.2.0...v2.3.0
 [2.2.0]: https://github.com/Caesar1486/minebbs-auto/compare/v2.1.1...v2.2.0

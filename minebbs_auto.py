@@ -5408,7 +5408,7 @@ def _map_csi_key(params, final):
 
 
 # 当前交互界面的终端 raw 模式状态：(fd, 进入 raw 前的 termios 属性)。
-# 交互循环全程保持 raw，避免刷新 / 网络请求期间用户按键被终端回显成 ^[[B。
+# 交互循环全程保持 raw，避免刷新 / 网络请求期间用户按键被终端回显成方向键转义字符。
 _RAW_STATE = None
 
 

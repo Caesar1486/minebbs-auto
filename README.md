@@ -40,14 +40,14 @@ A Cookie is the login token your browser stores after signing in to minebbs.com.
 - **账户中心（6 分页看板）**：`[04]` 进入，`←` `→` / `h` `l` / `Tab` / `PgUp` `PgDn` / `Home` `End` 或 `1-6` 切页，`r` 刷新，`q` 返回。方向键兼容 CSI、SS3 与带参数序列，手机远程终端慢速发包也能识别。
   - **总览**：钱包、银行、日息、签到、在线、VIP、社区与守护状态集中展示；
   - **账本**：按事件汇总金粒流水与资源销售收入，`c` 导出 CSV 到 `exports/`；
-  - **VIP**：显示会员状态、到期倒计时、自动续费状态与页面里的全部套餐；有效期内页面只显示已购月度时，会按官方公告补出半年 / 年度参考档位并标注「公告价」（不生成购买入口）；多套餐时 `↑` `↓` 切换并保存偏好，`v` 切换自动续费（需确认），`n` 按所选套餐尝试续费（有效期内无入口会直接提示，不提交）；
+  - **VIP**：显示会员状态、到期倒计时、自动续费状态与页面里的全部套餐；有效期内页面只显示已购月度时，会按官方公告补出半年 / 年度参考档位并标注「公告价」（仅作展示）；多套餐时 `↑` `↓` 切换并保存偏好，`v` 切换自动续费（需确认），`n` 按所选套餐尝试续费（有效期内无入口时直接提示）；
   - **社区**：未读提醒、最近私信与我的资源概要；
   - **排行**：按金粒、发帖、资源等维度查看榜单，`↑` `↓` 切换；
   - **商店**：工具商店商品每页显示 10 个，`n` / `p` 翻页，页头显示当前页码和商品区间；`v` 输入商品 ID 只读查看详情（价格、库存上限、用户组、限购、钱包余额与可购买状态，留空关闭）；`b` 买商品走真实购物车结算（详情页核对价格、库存、余额、可购买用户组与限购 → 加入购物车 → 付款台提交购买 → 核验背包与扣款），支持 `17` 或 `17x2` 输入数量，确认框显示总价与限制提示，库存不足 / 余额不足在确认前直接拦下并显示原因，失败会显示站点返回的具体原因并清理本次加购；`x` 清空购物车（需确认）；售罄 / 下架 / 不存在商品直接拦截；`d` 在任意分页快捷存银行。
-- **VIP 与自动续费**：读取 `/account/upgrades` 的会员状态、到期时间与页面上的所有套餐（名称、价格、币种、周期、升级 ID、购买入口；不假定只有月卡）。官方公告的档位为月度 1000 金粒/月、半年 5000 金粒/半年、年度 10000 金粒/年；会员有效期内页面只渲染已购套餐时，程序用这份公告目录补齐展示并标注「公告价」，不生成购买入口；到期后页面列出真实可购项时以页面价格和入口为准并自动合并。开启 `vip.auto_renew` 后，在面板启动、一键执行和每日流程开头检查续费窗口（默认到期前 2 天）；余额满足保留线时按所选套餐续费并刷新状态。`vip.preferred_plan` 可填套餐名或升级 ID；留空优先当前套餐，当前套餐有效但页面没有续费入口时不会自动换购其他档位，已到期或没有当前套餐时选最便宜的可购套餐。同一天只自动续一次，WAF 或异常不写入当天完成标记。
+- **VIP 与自动续费**：读取 `/account/upgrades` 的会员状态、到期时间与页面上的所有套餐（名称、价格、币种、周期、升级 ID、购买入口）。官方公告的档位为月度 1000 金粒/月、半年 5000 金粒/半年、年度 10000 金粒/年；会员有效期内页面只渲染已购套餐时，程序用这份公告目录补齐展示并标注「公告价」，仅作参考；到期后页面列出真实可购项时以页面价格和入口为准并自动合并。开启 `vip.auto_renew` 后，在面板启动、一键执行和每日流程开头检查续费窗口（默认到期前 2 天）；余额满足保留线时按所选套餐续费并刷新状态。`vip.preferred_plan` 可填套餐名或升级 ID；留空优先当前套餐，当前套餐有效但页面没有续费入口时保持当前档位，已到期或没有当前套餐时选最便宜的可购套餐。同一天只自动续一次，WAF 或异常不写入当天完成标记。
 - **积分账本与资源销售统计**：翻阅 `/credits/transactions/` 多页流水，按签到、红包、资源出售、银行存取、转账等事件汇总，统计资源销售收入与占比；`ledger --csv` 导出明细。
 - **社区互动与提醒**：抓取 `/account/alerts` 未读提醒、最近私信、我的资源列表；`rank` 支持多维度榜单；`report` 生成最近 N 天周报，`--offline` 仅使用本地流水；周报把每日流程与手动操作分开统计，手动买商品 / VIP 续费 / 转账 / 取款按成功次数与金额（分币种）汇总。
-- **工具商店与自动顶贴 / 高亮**：解析 `/tool-shop/` 商品列表（跳过头像链接取标题，识别售罄/下架状态）、商品详情、付款台与背包；详情页读取「价格信息」价格行、「可购买用户组」、限购、库存与钱包余额；`shop buy <id> [--quantity N]` 按真实流程「详情预检 → 加入购物车 → 付款台 `/tool-shop/checkout/update` 提交 `purchase` → 背包 / 钱包核验」，只结算目标商品，数量非法直接拒绝，数量超过详情页库存或余额不足在购买页前拦下，失败自动移出本次加购；`shop cart` 查看购物车、`shop clear` 清空；XenForo JSON / HTML 错误原样显示，售罄/下架/限额商品不提交。开启 `shop.auto_bump` / `shop.auto_highlight` 后，按主题每天尝试一次，顶贴与高亮各自设置每日预算，余额低于保留线时跳过。
+- **工具商店与自动顶贴 / 高亮**：解析 `/tool-shop/` 商品列表（跳过头像链接取标题，识别售罄/下架状态）、商品详情、付款台与背包；详情页读取「价格信息」价格行、「可购买用户组」、限购、库存与钱包余额；`shop buy <id> [--quantity N]` 按真实流程「详情预检 → 加入购物车 → 付款台 `/tool-shop/checkout/update` 提交 `purchase` → 背包 / 钱包核验」，只结算目标商品，数量非法直接拒绝，数量超过详情页库存或余额不足在购买页前拦下，失败自动移出本次加购；`shop cart` 查看购物车、`shop clear` 清空；XenForo JSON / HTML 错误原样显示，售罄、下架或超限商品在提交前拦截。开启 `shop.auto_bump` / `shop.auto_highlight` 后，按主题每天尝试一次，顶贴与高亮各自设置每日预算，余额低于保留线时跳过。
 - **取款与转账**：`withdraw` 从银行取回指定金额，支持 `--all` 与 `--dry-run`；`transfer` 向指定用户转账（需确认）。`shop buy`、`vip --renew`、`transfer`、`withdraw` 真正提交后（成功或失败）会把手动操作写入 `history.jsonl`，`--dry-run` 和只读预览不写记录。开启 `transfer.auto_enabled` 后，按收款人列表、单次金额、每日次数与保留线自动转账。
 - **自动任务入口**：`run`、守护进程与面板一键执行在开头按配置处理 VIP 自动续费、自动转账、自动顶贴与高亮，每步输出回执。写操作默认关闭，在设置页开启时需二次确认并显示预算、收款人与主题配置提示。
 - **配置文件**：112 项行为参数集中在 `config.json`。`config` 打印带批注的当前配置，`config --set key=value` 修改单项并保存，`config.schema.json` 为编辑器提供补全与校验。
@@ -62,7 +62,7 @@ A Cookie is the login token your browser stores after signing in to minebbs.com.
 - [更新记录](CHANGELOG.md)：各版本改动
 - [参与开发](CONTRIBUTING.md)：本地运行、测试与提交约定
 
-## 运行环境（放哪跑）
+## 运行环境
 
 | 环境 | 能做什么 | 从哪获取 |
 |---|---|---|
@@ -89,7 +89,7 @@ curl -fsSL https://raw.githubusercontent.com/Caesar1486/minebbs-auto/main/instal
 如果 `raw.githubusercontent.com` 解析不了（部分移动网络会出现），可改用 jsDelivr 镜像。下面的地址带当前版本标签，各节点内容一致；安装脚本内部会解析最新版本并依次尝试四个精确版本节点：
 
 ```bash
-curl -fsSL https://cdn.jsdelivr.net/gh/Caesar1486/minebbs-auto@v2.6.10/install.sh | sh
+curl -fsSL https://cdn.jsdelivr.net/gh/Caesar1486/minebbs-auto@v2.6.11/install.sh | sh
 ```
 
 **Windows**（PowerShell）：
@@ -189,7 +189,7 @@ python3 minebbs_auto.py
 | 命令 | 说明 |
 |---|---|
 | `python3 minebbs_auto.py run [--jitter] [--no-scan] [--no-water]` | 无人值守跑一轮每日流程；`--jitter` 先随机等 0–`random_delay_max` 秒 |
-| `python3 minebbs_auto.py scan` | 只巡检红包（巡检完按 `bank.auto_deposit` 顺手存银行） |
+| `python3 minebbs_auto.py scan` | 只巡检红包（巡检后按 `bank.auto_deposit` 存银行） |
 | `python3 minebbs_auto.py deposit` | 立刻按保留零钱设置把钱包闲钱存进银行 |
 | `python3 minebbs_auto.py withdraw <金额> [--all] [--dry-run] [--yes]` | 从银行取回指定金额；`--dry-run` 只检查不提交 |
 | `python3 minebbs_auto.py ledger [--pages N] [--csv] [--out 文件]` | 翻积分流水并按事件汇总；`--csv` 导出到 `exports/` |
@@ -263,8 +263,8 @@ python3 minebbs_auto.py autostart disable   # 关闭并删除配置
 ## 隐私
 
 - Cookie 只保存在本机 `config.json`，只随请求发往 `www.minebbs.com`。
-- 无遥测、统计或远程配置请求。
-- 日志只记事件与时间（签到、存钱、领到多少、翻了多少帖），不记 Cookie 内容。
+- 除手动执行 `update` 访问 GitHub / jsDelivr 外，网络请求只发往 `www.minebbs.com`。
+- 日志只记录事件、金额与时间，不写 Cookie。
 - `config.json`、`state.json` 写入时权限为 600。
 
 ## 已知限制

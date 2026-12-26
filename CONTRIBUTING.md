@@ -15,15 +15,14 @@ python3 minebbs_auto.py
 ## 测试
 
 ```bash
-python3 -m unittest discover -s tests -v   # 单元测试，离线，135 项（82 项解析/配置/调度 + 53 项 v2.6.0 新功能、更新镜像与 fuzz）
+python3 -m unittest discover -s tests -v   # 单元测试，离线，228 项（8 个测试文件）
 python3 tests/ui_pty_test.py               # 44×42 伪终端抓屏，需要 pyte，会联网拉首页和银行页
-python3 tests/ui_stability_test.py         # 离线 UI 稳定性：小终端静置/快速按键/错误态/自动刷新节奏，需要 pyte
-python3 tests/ui_account_center_test.py    # 账户中心 6 分页、300 次随机按键、40×24 框线、自动刷新与动作键，需要 pyte
+for f in tests/ui_*_test.py; do [ "$f" = tests/ui_pty_test.py ] || python3 "$f"; done   # 其余 8 套离线 PTY UI 测试，需要 pyte
 MINEBBS_HTTP=urllib python3 -m unittest discover -s tests -v   # 强制用标准库 HTTP 后端跑一遍
-vermin --no-tips -t=3.6- minebbs_auto.py tests/test_parsers.py tests/test_v26.py tests/ui_stability_test.py tests/ui_account_center_test.py   # 最低 Python 版本检查（pip install vermin）
+vermin --no-tips -q -t=3.6- minebbs_auto.py tests/test_*.py tests/ui_*_test.py   # 最低 Python 版本检查（pip install vermin）
 ```
 
-安装了 `jsonschema` 时，配置一致性测试会额外用 `config.schema.json` 校验示例配置。CI 在 Ubuntu 和 macOS 的 Python 3.10 / 3.12 上跑单元测试，并安装 `pyte` 跑两个离线 UI 脚本。
+安装了 `jsonschema` 时，配置一致性测试会额外用 `config.schema.json` 校验示例配置。CI 在 Ubuntu 和 macOS 的 Python 3.10 / 3.12 上跑单元测试，并安装 `pyte` 跑 8 套离线 UI 脚本。
 
 安装脚本改动后至少跑 `sh -n install.sh` 和 `sh install.sh --dir /tmp/mb-install-test --no-run`（会从 GitHub 下载当前 Release 文件）。
 

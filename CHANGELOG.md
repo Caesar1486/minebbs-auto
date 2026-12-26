@@ -2,12 +2,31 @@
 
 格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [2.6.11] - 2026-12-26
+
+### 变更
+
+- 删除未引用的代码：`GREY`、`bold()`、`count_up()`、`UPDATE_MIRROR`。
+- `DEFAULT_STATE` 补齐运行中读写的字段：`search_cursor`、`forum_cursor`、`vip_auto_last_date`、`vip_last_renew`、`shop_attempts`、`transfer_today`；`load_state()` 改为与 `DEFAULT_STATE` 递归合并：旧状态文件缺少的顶层和嵌套字段补上默认值，已有字段与额外字段保留。
+- 清理主程序、README、使用说明与方案规范中的口语、宣传性表述及过时符号名（`count_up`、`parse_dm_list`、`parse_rank`、`parse_ledger`、`parse_report`、`build_ledger`、`build_report`、`transfer_auto`）。
+- 文档与安装脚本内的版本引用统一更新到 `2.6.11` / `v2.6.11`。
+
+### 测试
+
+- 新增 `tests/test_v2611.py`：版本号与安装脚本回退标签一致、`load_state()` 为旧状态补齐默认字段、配置项计数 112 且示例 / 默认值一致、已删除符号不再出现、文档版本引用同步。
+- 全量单测 228 项（`requests` 与 `MINEBBS_HTTP=urllib` 双后端）、9 套 PTY UI 测试、`pyflakes`、`py_compile`、`vermin -t=3.6-`、`sh -n install.sh` 均通过。
+
+### 说明
+
+- 版本号升到 2.6.11，`install.sh` / `install.ps1` 回退标签与文档示例同步更新；配置项不变（112 项）。
+- 本版本只清理代码与文档，不改变运行行为。
+
 ## [2.6.10] - 2026-12-26
 
 ### 新增
 
 - 账户中心商店页支持翻页：每页显示 10 个商品，`n` 下一页、`p` 上一页（循环），页头显示当前页码，盒内显示「第 X-Y 个 / 共 N 个」；商品数量变化后越界页码自动夹回最后一页。
-- 商店页新增 `v` 查看商品详情：输入商品 ID（支持 `17` 或 `#17`），只读预检并显示名称、价格、库存与最多可买件数、可购买用户组、限购、钱包余额和可购买状态；再次按 `v` 留空关闭详情。详情不会打开购买页，也不发 POST。
+- 商店页新增 `v` 查看商品详情：输入商品 ID（支持 `17` 或 `#17`），只读预检并显示名称、价格、库存与最多可买件数、可购买用户组、限购、钱包余额和可购买状态；再次按 `v` 留空关闭详情。详情只读取商品页，不发 POST。
 - 手动操作历史：`shop buy --yes`、`vip --renew --yes`、`transfer --yes`、`withdraw --yes`（包括面板上的买入、续费、取款）无论成功失败都会向 `history.jsonl` 追加 `kind="manual"` 记录，包含 `action`、`ok`、`summary`、金额 / 币种、失败原因等字段；`--dry-run` 和只读预览不写记录。
 - `report` 分开统计每日流程与手动操作：手动买商品 / VIP 续费 / 转账按币种汇总成功金额，取款显示成功次数与合计金额，失败次数单独显示；JSON 输出新增 `manual` 汇总字段。`history` 文本输出标出「手动 买商品 / VIP 续费 / 转账 / 取款」、成功或失败标记与失败原因。
 
@@ -269,7 +288,7 @@
 - `python3 minebbs_auto.py deposit`：立刻按 `bank.deposit_reserve` 设置把钱包闲钱存进银行（不受 `auto_deposit` 开关限制）。
 
 ### 测试
-- 新增 6 项离线单测：零保留全存、保留零钱、不足 1 金粒不发 POST、开关与 force、面板缓存同步、刷新时顺手结算；单元测试共 82 项。
+- 新增 6 项离线单测：零保留全存、保留零钱、不足 1 金粒不发 POST、开关与 force、面板缓存同步、刷新时一并结算；单元测试共 82 项。
 
 ## [2.5.2] - 2026-12-26
 

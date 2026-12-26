@@ -4,7 +4,7 @@
 MineBBS 金粒管家 · minebbs_auto.py
 ===================================
 
-在 MineBBS 论坛里自动打理每天那点金粒：
+用于管理 MineBBS 账号的日常金粒与社区事务。
 
     1. 每日签到            +50 金粒
     2. 红包巡检            搜出还有红包的帖子，点「开」领走
@@ -35,6 +35,24 @@ MineBBS 金粒管家 · minebbs_auto.py
 所有参数都在 config.json 里（结构见 config.schema.json / docs/配置说明.md），
 改完存盘即生效；config.json 没写的键自动用 DEFAULT_CONFIG 里的默认值。
 
+主要分区（按文件顺序）：
+    终端渲染 / 配置与状态 → HTTP 后端与页面解析 → 签到 / 红包 / 水楼 /
+    银行 / VIP / 商店 / 转账 → 在线心跳与守护进程 → 交互面板 → 命令行入口。
+
+数据文件（均在脚本同目录，除 exports/ 外都写入 .gitignore）：
+    config.json     配置与 Cookie，权限 0600
+    state.json      调度时间戳、翻页游标、每日额度与上次错误
+    history.jsonl   每日流程与手动写操作记录
+    daemon.log      守护进程日志，超过 logging.max_bytes 轮转
+    exports/        ledger --csv / report --save 的导出目录
+
+运行约定：
+    - 站内请求遇到雷池 WAF 抛 WafBlocked，登录态失效抛 NotLoggedIn；
+    - CLI 退出码：0 成功，1 参数或执行失败，2 WAF 拦截，3 登录态失效；
+    - 写操作需要显式确认（CLI 用 --yes，面板内二次确认）或受开关、预算、
+      最低余额保留线限制；
+    - 配置文件、状态文件、历史文件均使用临时文件 + 0600 + 原子替换写入。
+
 环境：Python 3.6+，装了 requests 会自动用，没装走标准库 urllib。
 """
 
@@ -59,7 +77,7 @@ import urllib.parse
 import urllib.request
 from datetime import datetime, timedelta
 
-VERSION = "2.6.10"
+VERSION = "2.6.11"
 BASE = "https://www.minebbs.com"
 
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -103,7 +121,6 @@ AMBER = (245, 158, 11)
 MINT = (94, 234, 212)
 GREEN = (74, 222, 128)
 RED = (248, 113, 113)
-GREY = (148, 163, 184)
 DIMC = (100, 116, 139)
 BLUE = (125, 211, 252)
 BG_SEL = (250, 204, 92)
@@ -134,11 +151,6 @@ def style(text, fgc=None, bgc=None, b=False):
     return f"\033[{';'.join(codes)}m{text}\033[0m"
 
 
-def bold(text):
-    """加粗；终端不支持颜色时原样返回。"""
-    return f"\033[1m{text}\033[0m" if COLOR else str(text)
-
-
 def dim(text):
     """变暗（次要信息用）；终端不支持颜色时原样返回。"""
     return f"\033[2m{text}\033[0m" if COLOR else str(text)
@@ -150,7 +162,8 @@ _CTRL_RE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
 
 
 def clean_text(text):
-    """清掉抓取内容里的终端控制字符（ANSI 转义、\r、\n、制表符等）。
+    """清掉抓取内容里的终端控制字符（ANSI 转义、\r、
+、制表符等）。
 
     帖子标题、用户名、事件名都是别人能控制的文本。不清理的话，一个带
     「\x1b[2J」的标题就能清屏或伪装界面；所有从网页解析出来、准备显示的
@@ -257,7 +270,7 @@ def draw_frame(lines):
 
 
 def term_cols():
-    """当前终端列数；取不到就按 46 列算。"""
+    """返回当前终端列数；标准输出不是终端或查询失败时返回 46。"""
     try:
         return shutil.get_terminal_size((46, 40)).columns
     except Exception:
@@ -265,7 +278,7 @@ def term_cols():
 
 
 def term_rows():
-    """当前终端行数；取不到就按 40 行算。"""
+    """返回当前终端行数；标准输出不是终端或查询失败时返回 40。"""
     try:
         return shutil.get_terminal_size((46, 40)).lines
     except Exception:
@@ -278,7 +291,11 @@ def ui_width():
 
 
 def hbox(title, lines, width=None):
-    """画一个带标题的盒子（lines 里可以带颜色）。"""
+    """按显示宽度绘制带标题的盒框。
+
+    lines 中可含 ANSI 颜色，逐行经 clip_keep_ansi() 裁剪到框内宽度；
+    标题过长会截断，保证上下边框与内容行等宽。返回多行字符串。
+    """
     width = width or ui_width()
     inner = width - 2
     if title:
@@ -297,7 +314,7 @@ def hbox(title, lines, width=None):
 
 
 def gradient(text, c1, c2):
-    """逐字渐变（金色 → 薄荷）。"""
+    """生成从 c1 到 c2 的逐字符 24 位色渐变 ANSI 文本；无颜色时原样返回。"""
     if not COLOR:
         return text
     out = []
@@ -371,7 +388,7 @@ DEFAULT_CONFIG = {
 
     # ── 银行 ──────────────────────────────────────────────────────────
     "bank": {
-        "auto_deposit": True,                        # 每日任务 / 红包巡检后是否自动把钱包闲钱存进银行（面板打开和刷新时也会顺手结算）
+        "auto_deposit": True,                        # 每日任务 / 红包巡检后是否自动把钱包闲钱存进银行（面板打开和刷新时也会一并结算）
         "deposit_reserve": 0.0,                      # 存银行时钱包保留的零钱
         "page_path": "/tool-shop/bank/",             # 银行页面路径
         "deposit_path": "/tool-shop/bank/1/deposit", # 存款表单提交地址
@@ -613,7 +630,7 @@ CONFIG_NOTES = {
     "human.typing_min": "打字时间：每字最少秒数",
     "human.typing_max": "打字时间：每字最多秒数",
     "human.typing_cap": "单次打字时间的上限（秒）",
-    "ui.refresh_seconds": "主菜单等待按键的轮询间隔（秒）；不会按这个间隔重画，只在按键或到 live_refresh_seconds 时重画",
+    "ui.refresh_seconds": "主菜单等待按键的轮询间隔（秒）；重画由按键或 live_refresh_seconds 触发",
     "ui.live_refresh_seconds": "主菜单和账户看板空闲时多少秒自动拉一次最新数据（0 = 不自动拉）",
     "ui.log_tail": "守护页显示最近几行日志",
     "ui.log_lines": "「看完整日志」显示几行",
@@ -636,7 +653,7 @@ CONFIG_NOTES = {
     "community.dm_path": "私信列表页面路径",
     "community.members_path": "排行榜页面路径",
     "community.resources_path": "我的资源列表路径模板，{uid} 会替换成账号 UID",
-    "shop.enabled": "工具商店自动化总开关（默认关；关着时守护和启动都不会买东西）",
+    "shop.enabled": "工具商店自动化总开关（默认关；关闭时守护进程与启动流程跳过商店自动操作）",
     "shop.auto_bump": "自动买顶贴卡并给 bump_threads 里的主题顶贴（会花金粒）",
     "shop.bump_item_id": "顶贴卡商品 ID（/tool-shop/<id>/）",
     "shop.bump_item_cost": "一张顶贴卡的大致价格，用于预算判断",
@@ -678,7 +695,12 @@ def _rt(key, default):
 
 
 def apply_runtime_config(cfg):
-    """把配置里被全局函数读取的几项刷进 _RUNTIME。"""
+    """把配置里的节奏、打字与日志参数写入 _RUNTIME 缓存。
+
+    读取 human.pause_scale / typing_min / typing_max / typing_cap 与
+    logging.max_bytes / history_max_lines，对越界值做下限钳制；
+    解析失败时保留原值，不抛出异常。
+    """
     h = cfg.get("human") or {}
     lg = cfg.get("logging") or {}
     try:
@@ -725,6 +747,12 @@ DEFAULT_STATE = {
     "online_cursor": 0,        # 心跳访问路径的游标（轮流访问 online.paths）
     "red_checked": {},
     "red_claimed": [],
+    "search_cursor": 0,
+    "forum_cursor": 1,
+    "vip_auto_last_date": "",
+    "vip_last_renew": 0,
+    "shop_attempts": {},
+    "transfer_today": {"date": "", "count": 0, "cursor": 0},
     "last_error": "",
 }
 
@@ -803,10 +831,16 @@ def _backup_broken_config():
 
 
 def load_config(quiet=False):
-    """读 config.json 并和 DEFAULT_CONFIG 深合并；顺带刷新运行时参数。
+    """读取 config.json，与 DEFAULT_CONFIG 深合并并刷新运行时参数。
 
-    quiet=True 时不打印解析失败提示，供 doctor 自己汇总输出；解析失败时
-    会把原文件复制为 `config.json.bak` 再回退默认配置。
+    参数：
+        quiet: 为 True 时不打印解析失败提示，由 doctor 等调用方统一汇总。
+    返回：
+        dict：完整配置。文件不存在时返回默认配置；字段缺失时用默认值补齐；
+        旧版顶层键先经过 migrate_config() 迁移到 bank 分组。
+    异常与副作用：
+        文件损坏或不是 JSON 对象时，将原文件备份为 config.json.bak 后回退
+        默认配置；读取成功时若 POSIX 权限宽于 0600 会自动收紧。
     """
     cfg = copy.deepcopy(DEFAULT_CONFIG)
     if os.path.exists(CONFIG_PATH):
@@ -816,7 +850,7 @@ def load_config(quiet=False):
             if not isinstance(data, dict):
                 data = {}
             cfg = _deep_merge(cfg, migrate_config(data))
-            # 老版本可能把 config.json 写成了 644；里面有 Cookie，读到就顺手收紧
+            # 旧版本可能把 config.json 写成 644；文件包含 Cookie，读取时收紧为 600
             try:
                 if os.name != "nt" and (os.stat(CONFIG_PATH).st_mode & 0o077):
                     os.chmod(CONFIG_PATH, 0o600)
@@ -832,7 +866,11 @@ def load_config(quiet=False):
 
 
 def _private_write(tmp, path):
-    """限制只有自己能读（cookie 在里面）"""
+    """将临时文件设为 0600 后原子替换到目标路径。
+
+    config.json 含 Cookie，state.json 含账号运行数据，两者都通过这里落盘。
+    替换由 os.replace 完成，同目录内原子生效；Windows 上 chmod 失败不影响替换。
+    """
     try:
         os.chmod(tmp, 0o600)
     except Exception:
@@ -841,7 +879,12 @@ def _private_write(tmp, path):
 
 
 def save_config(cfg):
-    """原子写入 config.json（临时文件 + 0600 + replace），并刷新运行时参数。"""
+    """保存配置并刷新运行时参数。
+
+    先写入同目录的 config.json.tmp，再经 _private_write() 设为 0600 并原子替换
+    config.json；最后调用 apply_runtime_config()，让人工、打字体、日志等全局
+    参数立即生效。写入失败会抛出 OSError，由调用方决定是否提示。
+    """
     tmp = CONFIG_PATH + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(cfg, f, ensure_ascii=False, indent=2)
@@ -850,21 +893,30 @@ def save_config(cfg):
 
 
 def load_state():
-    """读 state.json；文件不存在或损坏时用 DEFAULT_STATE，缺的键自动补齐。"""
+    """读 state.json；文件不存在或损坏时用 DEFAULT_STATE。
+
+    与默认状态递归合并：旧文件缺少的顶层字段和嵌套字段补上默认值，
+    已有字段（包括旧版留下的额外字段）原样保留。
+    """
     st = copy.deepcopy(DEFAULT_STATE)
     if os.path.exists(STATE_PATH):
         try:
             with open(STATE_PATH, "r", encoding="utf-8") as f:
                 data = json.load(f)
             if isinstance(data, dict):
-                st.update(data)
+                st = _deep_merge(DEFAULT_STATE, data)
         except Exception:
             pass
     return st
 
 
 def save_state(state):
-    """原子写 state.json（临时文件 + 0600 + replace）；写失败静默忽略，不影响主流程。"""
+    """保存运行状态。
+
+    将 state 写入同目录的 state.json.tmp，经 _private_write() 设为 0600 后原子
+    替换 state.json。状态文件用于跨进程恢复调度，写盘失败不会中断当前流程，
+    因此这里捕获全部异常并忽略。
+    """
     tmp = STATE_PATH + ".tmp"
     try:
         with open(tmp, "w", encoding="utf-8") as f:
@@ -875,7 +927,12 @@ def save_state(state):
 
 
 def append_history(rec):
-    """往 history.jsonl 追加一行战报；超过 logging.history_max_lines 行只留最新的。"""
+    """向 history.jsonl 追加一条 JSON 记录。
+
+    追加完成后按 logging.history_max_lines 截断，只保留最新的 N 行（0 表示
+    不限）。历史记录属于辅助信息，写盘或截断失败均静默忽略，不影响已完成的
+    论坛操作。
+    """
     try:
         with open(HISTORY_PATH, "a", encoding="utf-8") as f:
             f.write(json.dumps(rec, ensure_ascii=False) + "\n")
@@ -953,7 +1010,14 @@ def record_vip_renew(r, plan="", cost=None):
 
 
 def record_transfer(to_user, amount, r):
-    """记录一次手动转账（成功或失败）。"""
+    """记录一次手动转账（成功或失败）。
+
+    参数：
+        to_user: 收款用户名。
+        amount: 转账金额；无法转成 float 时原样保存。
+        r: do_transfer() 的结果字典，读取 ok 和 message 字段。
+    写入字段：action=transfer、to、amount、currency=金粒、message、summary。
+    """
     try:
         amt = float(amount)
         summary = "给 %s 转账 %s 金粒" % (to_user, fmt_money(amt))
@@ -1032,7 +1096,13 @@ def load_requests():
 
 
 class _UrllibCookies:
-    """给 _UrllibSession 用的 cookie 集合，接口对齐 requests 的 cookies（set / 迭代）。"""
+    """标准库 HTTP 后端使用的 Cookie 容器。
+
+    对外提供与 requests.Session.cookies 相同的常用接口：set(name, value,
+    domain, path) 写入或覆盖一条 Cookie，迭代时依次产出 Cookie 对象（含
+    name / value 属性）。底层直接操作 http.cookiejar.CookieJar，服务端返回的
+    Set-Cookie 与手工写入的 Cookie 共用同一个 jar。
+    """
 
     def __init__(self, jar):
         """包一层 http.cookiejar.CookieJar。"""
@@ -1064,7 +1134,16 @@ class _UrllibResponse:
 
 
 class _UrllibSession:
-    """没装 requests 时顶上的标准库会话：Cookie、重定向、POST 表单、非 2xx 状态码都照常处理。"""
+    """未安装 requests 时使用的标准库 HTTP 会话。
+
+    对外接口对齐 requests.Session 中用到的部分：
+        headers        默认请求头字典，可在实例上直接更新；
+        cookies        _UrllibCookies，支持 set() 与迭代；
+        request(...)   发请求并返回 _UrllibResponse。
+    基于 urllib.request.OpenerDirector + HTTPCookieProcessor 实现，自动处理
+    Cookie 回传、302 重定向与 POST 表单编码；HTTP 4xx/5xx（包括 WAF 常用的
+    468）不抛异常，而是与正常响应一样返回状态码和正文。
+    """
 
     def __init__(self):
         """建 CookieJar 与 opener，暴露和 requests.Session 一样的 headers / cookies。"""
@@ -1134,18 +1213,23 @@ class WafBlocked(Exception):
 
 
 class NotLoggedIn(Exception):
-    """没登录 / 登录态失效。"""
+    """登录态缺失或已失效：页面 data-logged-in="false" 或跳转到登录 / 两步验证页。"""
 
 
 def _num(s):
-    """「1,234.50」→ 1234.5。"""
+    """把带千分位逗号的金额文本（如「1,234.50」）转成 float，空串会抛 ValueError。"""
     return float(str(s).replace(",", "").strip())
 
 
 class MineBBS:
-    """带 Cookie 的 HTTP 会话（requests 或标准库 urllib）：统一限速，负责 WAF / 登录态判定和 Cookie 回写。
+    """MineBBS 站内 HTTP 会话与安全边界。
 
-    http.timeout / http.pace_min / http.pace_max 从这里读，改配置即刻生效。
+    根据环境自动选择 requests.Session（已安装且未设置 MINEBBS_HTTP=urllib）
+    或内置 _UrllibSession。所有请求经 _safe_url() 限定到 www.minebbs.com，
+    经 _req() 统一应用超时、随机停顿和请求计数；Cookie 从 cfg["cookies"] 注入，
+    服务端续期后的 Cookie 由 sync_cookies() 合并回配置。
+    http.timeout / http.pace_min / http.pace_max 每次读取当前配置，修改后对
+    后续请求生效。
     """
 
     def __init__(self, cfg):
@@ -1170,11 +1254,11 @@ class MineBBS:
         })
         for name, value in (cfg.get("cookies") or {}).items():
             self.s.cookies.set(name, value, domain="www.minebbs.com", path="/")
-        self.pace = True          # True = 每次请求后歇 pace_min~pace_max 秒，像人一样
+        self.pace = True          # True = 每次请求后随机等待 pace_min~pace_max 秒，控制请求节奏
         self.request_count = 0
 
     def cookie_dict(self):
-        """当前会话里的 cookie 字典。"""
+        """返回当前会话中的 Cookie 字典（name → value），供同步与脱敏展示使用。"""
         return {c.name: c.value for c in self.s.cookies}
 
     def sync_cookies(self):
@@ -1207,7 +1291,18 @@ class MineBBS:
         raise ValueError("拒绝请求站外地址：%r" % (raw[:60],))
 
     def _req(self, method, path, **kw):
-        """发一个请求：统一超时、计数、按配置的节奏停一下。"""
+        """发送一次站内请求并返回原始响应对象。
+
+        参数：
+            method: "GET" / "POST" 等 HTTP 方法。
+            path: 站内路径或 www.minebbs.com 的 HTTPS URL，先经 _safe_url() 校验；
+                站外地址抛 ValueError。
+            **kw: 透传给底层会话的 timeout / data / headers 等参数。
+        异常：
+            底层网络异常统一包装为 RuntimeError("网络错误：...")。
+        副作用：
+            request_count 加 1；pace 为真且 pace_max > 0 时，按配置区间随机等待。
+        """
         url = self._safe_url(path)
         kw.setdefault("timeout", self.timeout)
         try:
@@ -1220,12 +1315,16 @@ class MineBBS:
         return r
 
     def get(self, path, **kw):
-        """GET 请求，返回 (状态码, 页面文本)。"""
+        """发送 GET 请求，返回 (status_code, text)。路径校验与限速见 _req()。"""
         r = self._req("GET", path, **kw)
         return r.status_code, r.text
 
     def post(self, path, data=None, headers=None, **kw):
-        """POST 请求（默认带上站内 Referer / Origin），返回 (状态码, 页面文本)。"""
+        """发送 POST 请求，返回 (status_code, text)。
+
+        默认附带 Referer=https://www.minebbs.com/ 与 Origin=https://www.minebbs.com，
+        调用方可通过 headers 覆盖；data 由底层会话按表单编码。
+        """
         h = {"Referer": BASE + "/", "Origin": BASE}
         if headers:
             h.update(headers)
@@ -1271,7 +1370,10 @@ def _unescape_text(fragment):
 
 
 def parse_home(html):
-    """从首页 HTML 读登录态、昵称、签到、钱包以及钻石/紫水晶/未读角标。"""
+    """解析首页 HTML：登录态、昵称、签到状态与次数、钱包余额、钻石 / 紫水晶和未读角标。
+
+    返回 parse_home 快照字典；未出现的字段保留 None 或空串，不抛出解析异常。
+    """
     d = {
         "logged_in": 'data-logged-in="true"' in html,
         "username": "",
@@ -1371,7 +1473,10 @@ def fetch_profile(client, cfg):
 
 
 def parse_bank(html):
-    """从银行页读存款、日利率、上次结息时间和钱包余额。"""
+    """解析银行页 HTML：当前存款、日利率、上次结息时间与钱包金粒余额。
+
+    返回 {deposit, rate, last_interest, wallet}；未识别字段为 None。
+    """
     d = {"deposit": None, "rate": None, "last_interest": None, "wallet": None}
     m = re.search(r"当前存款</label>.*?</dt>\s*<dd>\s*([\d,.]+)\s*金粒", html, re.S)
     if m:
@@ -1613,7 +1718,11 @@ def resolve_site_url(path):
 # ---------------------------------------------------------------------------
 
 def fetch_home(client):
-    """拉首页并解析；WAF / 未登录 / HTTP 错误分别抛对应异常。"""
+    """请求首页并解析为快照，返回 (html, snap)。
+
+    参数 client 为 MineBBS 会话。WAF 拦截抛 WafBlocked；页面未登录抛
+    NotLoggedIn；HTTP >= 400 抛 RuntimeError。
+    """
     status, html = client.get("/")
     if is_waf(status, html):
         raise WafBlocked()
@@ -1626,7 +1735,7 @@ def fetch_home(client):
 
 
 def current_wallet(client):
-    """读一次首页，返回当前钱包金粒数。"""
+    """请求一次首页并返回当前钱包金粒数；页面未给出余额时返回 None。"""
     _, snap = fetch_home(client)
     return snap.get("wallet")
 
@@ -1776,8 +1885,8 @@ _VIP_PURCHASE_RE = re.compile(r'(?:href|action)=["\'](/account/upgrades/(\d+)/pu
 #     兑换年度会员 10000金粒/年；并注明「需等现有套餐过期后才能兑换新套餐」。
 # 实测当前账号在会员有效期内打开 /account/upgrades 时，XenForo 只渲染
 # 「已购买升级资格」区块，其他档位不出现在 HTML 里。因此当页面只解析出一个
-# 有效中的已购套餐、没有任何购买入口时，用这份官方公告目录补齐展示；它只作
-# 参考价，不生成购买入口。等会员过期、页面重新列出可购套餐后，解析结果会按
+# 有效中的已购套餐、没有任何购买入口时，用这份官方公告目录补齐展示；补出的
+# 条目只显示参考价，不设置购买入口。等会员过期、页面重新列出可购套餐后，解析结果会按
 # 套餐名合并并采用页面上的最新价格与真实入口。
 KNOWN_VIP_PLANS = (
     {"name": "兑换月度会员", "cost": 1000.0, "currency": "金粒", "period": "月"},
@@ -1787,7 +1896,7 @@ KNOWN_VIP_PLANS = (
 
 
 def _vip_option_price_text(opt):
-    """把一个套餐的「价格 + 币种 + 周期」拼成可读文本。"""
+    """把套餐字典的 cost / currency / period 拼成「1,000.00 金粒 / 月」文本；无价格返回「价格未知」。"""
     if not opt or opt.get("cost") is None:
         return "价格未知"
     txt = "%s %s" % (fmt_money(opt.get("cost")), opt.get("currency") or "金粒")
@@ -1805,6 +1914,15 @@ def _vip_headings(html):
 
 
 def _vip_heading_at(heads, pos):
+    """返回 pos 位置之前最近的一个分区标题。
+
+    参数：
+        heads: _vip_headings() 的结果，元素为 (起始偏移, 标题文本)。
+        pos: 当前套餐块或表单在 HTML 中的起始偏移。
+    返回：
+        str：该位置所属的最近标题（如「已购买升级资格」）；pos 在第一个标题
+        之前时返回空串。用于判断套餐属于已购区还是可购区。
+    """
     text = ""
     for hpos, htxt in heads:
         if hpos > pos:
@@ -1836,7 +1954,21 @@ def _iter_vip_li_blocks(html):
 
 
 def _parse_vip_option_block(block, heading=""):
-    """解析单个升级项 HTML；不是升级项返回 None。"""
+    """解析单个 VIP 升级项 HTML，返回套餐字典；不是升级项时返回 None。
+
+    参数：
+        block: 单个外层 <li> 或 formRow <dl> 的 HTML 片段。
+        heading: 该片段所属分区标题，用来判断是否为已购区。
+    解析顺序：
+        1. formRow-label 取套餐名；不是升级项则返回 None；
+        2. formRow-hint 或「价格 / 续费价」行匹配「金额 + 币种 + 周期」；
+        3. 购买链接或 name=upgrade_id 取升级 ID 与购买入口；
+        4. <time data-timestamp> 取到期时间。
+    返回字段：
+        name / cost / currency / period / upgrade_id / purchase_url /
+        expires_ts / expires_text / purchased / available。没有价格、没有
+        购买入口且没有到期时间的片段视为非套餐块并返回 None。
+    """
     nm = re.search(r'<label[^>]*class="[^"]*formRow-label[^"]*"[^>]*>(.*?)</label>', block, re.S)
     if not nm:
         return None
@@ -1892,7 +2024,7 @@ def _fill_active_vip_catalog(options, now):
 
     仅在「页面只解析出一个已购且未到期、没有购买入口的套餐」时补齐，避免在
     已经能列出可购套餐的页面上多塞条目；补出来的项带 catalog=True，
-    不生成 purchase_url，续费流程仍只认页面上的真实购买入口。
+    不设置 purchase_url，续费流程只使用页面上的真实购买入口。
     """
     if len(options) != 1:
         return options
@@ -1974,7 +2106,7 @@ def _dedupe_vip_options(options):
     return out
 
 def _current_vip_option(options, vip=None):
-    """在套餐列表里找当前生效/已购的那个套餐。"""
+    """在套餐列表中按升级 ID、套餐名、到期或已购标记依次匹配当前套餐；找不到返回 None。"""
     vip = vip or {}
     opts = options or []
     vid = vip.get("upgrade_id")
@@ -1994,10 +2126,10 @@ def _current_vip_option(options, vip=None):
 def pick_vip_option(vip, preferred=None, require_purchase=False):
     """从解析出的套餐里挑一个。
 
-    - preferred 可以填套餐名或升级 ID；填了就按它选，找不到返回 None（不偷换套餐）。
-    - require_purchase=True 时只考虑有购买入口的套餐：优先当前套餐；如果当前
-      套餐在有效期内且没有入口，绝不自动改买别的套餐；已到期或没有当前套餐时，
-      选最便宜的可购买套餐。
+    - preferred 可以填套餐名或升级 ID；填了就按它选，找不到返回 None。
+    - require_purchase=True 时只考虑有购买入口的套餐：优先当前套餐；当前套餐
+      在有效期内且没有入口时保持当前套餐；已到期或没有当前套餐时，选最便宜的
+      可购买套餐。
     - require_purchase=False 用于界面展示：优先当前套餐，其次最便宜的套餐。
     """
     vip = vip or {}
@@ -2043,7 +2175,7 @@ def parse_vip(html, now=None):
     页面结构：每个套餐是 listPlain 里的一个 <li>，里面用 formRow-label 放
     套餐名、formRow-hint 放价格（如「1000金粒 / 月」），已购套餐带到期时间，
     可购买套餐带 /account/upgrades/<id>/purchase 链接。解析时把所有套餐都
-    收进 options，不假定站点只有一个月度档；顶部字段保持旧版兼容，指向当前
+    收进 options，解析页面上的全部套餐档位；顶部字段保持旧版兼容，指向当前
     套餐（没有当前套餐时指向最便宜的可购买套餐）。
 
     返回 dict 字段：
@@ -2139,8 +2271,8 @@ def parse_vip(html, now=None):
         d["active"] = not d["expired"]
         d["days_left"] = max(0, int((d["expires_ts"] - now) // 86400))
     if d["purchase_url"] is None and options:
-        # 当前套餐没有入口时，已到期/无当前套餐才用可购买套餐兜底；
-        # 有效期内绝不把其他档位的入口当成当前套餐的续费入口。
+        # 当前套餐没有入口时，仅已到期或无当前套餐才用可购买套餐兜底；
+        # 有效期内不把其他档位的入口当作当前套餐的续费入口。
         if d["expires_ts"] is None or d["expired"]:
             buys = [o for o in options if o.get("purchase_url")]
             if buys:
@@ -2169,7 +2301,7 @@ def parse_vip(html, now=None):
 
 
 def vip_reminder(vip, cfg, now=None):
-    """根据 VIP 状态生成提醒文本；不需要提醒返回空串。"""
+    """根据 VIP 到期天数与 vip.remind_days 生成一次性提醒文本；无需提醒返回空串。"""
     if not vip:
         return ""
     vc = cfg.get("vip") or {}
@@ -2194,15 +2326,25 @@ def vip_reminder(vip, cfg, now=None):
 
 
 def do_vip_renew(client, cfg, force=False, dry_run=False, option=None):
-    """尝试续费 VIP。返回 dict（attempted / renewed / skipped / reason / plan / cost / ...）。
+    """尝试续费 VIP，返回操作结果字典。
 
-    套餐选择：option 参数（或配置 vip.preferred_plan）可以填套餐名或升级 ID；
-    不填时优先当前套餐，当前套餐有效但没有入口不会自动换别的档位；已到期或
-    没有当前套餐时选最便宜的可购买套餐。MineBBS 的兑换页在会员有效期内可能
-    只显示「已购买升级资格」而没有续费按钮，这时会跳过并写清原因，不乱点。
-
-    force=True 只跳过「剩余天数阈值」判断，不绕过「页面必须有购买入口」。
-    dry_run=True 只检查不提交。
+    参数：
+        client: MineBBS 会话实例。
+        cfg: 完整配置，读取 vip.upgrades_path / renew_days_before /
+            preferred_plan / cost_gold。
+        force: 为 True 时跳过剩余天数阈值判断，但仍要求页面存在购买入口。
+        dry_run: 为 True 时只解析页面并检查入口，不读取购买页也不提交表单。
+        option: 指定套餐名或升级 ID，优先于 vip.preferred_plan。
+    套餐选择：
+        先看 option / preferred_plan；未指定时优先当前套餐。当前套餐有效但
+        没有续费入口时保持当前档位并返回跳过原因；已到期或没有当前套餐时
+        选择最便宜的可购买套餐。
+    返回字段：
+        attempted（是否提交过 POST）、renewed（有效期是否延长）、skipped、
+        reason、plan、cost、vip_before、vip_after、purchase_url、
+        would_renew（dry-run 且找到入口时）。
+    异常：
+        页面被 WAF 拦截抛 WafBlocked；HTTP 状态码 >= 400 抛 RuntimeError。
     """
     vc = cfg.get("vip") or {}
     path = str(vc.get("upgrades_path") or "/account/upgrades")
@@ -2306,10 +2448,21 @@ def do_vip_renew(client, cfg, force=False, dry_run=False, option=None):
     return res
 
 def maybe_auto_renew_vip(client, cfg, state=None, wallet=None, on_msg=None):
-    """自动续费入口：配置开启 + 进入续费窗口 + 钱包够钱才会提交。
+    """自动续费入口：在配置开启、进入续费窗口且余额充足时提交续费。
 
-    调用时机是「开始的时候」——面板启动 bootstrap、守护进程每日流程开头。
-    同一天只检查一次（state.vip_auto_last_date），避免每次刷新都发请求。
+    参数：
+        client: MineBBS 会话实例。
+        cfg: 完整配置；读取 vip.auto_renew / preferred_plan /
+            renew_days_before / min_gold_reserve / cost_gold。
+        state: 可选的运行状态字典；成功后写 vip_last_renew，完成检查后写
+            vip_auto_last_date，WAF 或异常时不写当天标记以便重试。
+        wallet: 当前钱包金粒数；为 None 时在需要时请求首页读取。
+        on_msg: 可选字符串回调，用于面板或日志输出跳过、成功、失败原因。
+    返回：
+        dict：skipped、renewed、reason，以及续费流程补充的 plan / cost 等字段。
+    调用时机：
+        面板启动 bootstrap、一键执行与守护进程每日流程开头；同一天只检查
+        一次，避免每次刷新重复请求兑换页。
     """
     vc = cfg.get("vip") or {}
     res = {"skipped": True, "renewed": False, "reason": ""}
@@ -2627,8 +2780,7 @@ def parse_alerts(html, limit=5):
 
     XenForo 的提醒页会在每个 <li class="...alert..."> / <div class="contentRow ...
     is-unread"> 里放一条提醒。不同主题模板的 class 名不完全一样，这里按
-    「容器里第一条有效链接 + 时间 + 未读标记」来抽，读不到就返回空列表，
-    不会因为改版抛异常。
+    「容器里第一条有效链接 + 时间 + 未读标记」来抽；结构不匹配时返回空列表。
     """
     out, seen = [], set()
     pat = r'<li\b[^>]*class="[^"]*(?:alert|block-row)[^"]*"[^>]*>(.*?)</li>'
@@ -2689,7 +2841,7 @@ def parse_dms(html, limit=5):
 
 
 def _clean_attr(s):
-    """清掉属性里的 HTML 转义并压空白。"""
+    """把 HTML 属性片段反转义并合并连续空白，返回可用于比较或展示的纯文本。"""
     import html as _h
     return _unescape_text(_h.unescape(str(s or "")))
 
@@ -2823,7 +2975,19 @@ def parse_my_resources(html, limit=20):
 
 
 def fetch_community(client, cfg):
-    """拉社区动态三件套：提醒、私信、我的资源。各分区独立容错，WAF 上抛。"""
+    """拉取社区动态：未读提醒、最近私信与我的资源。
+
+    参数：
+        client: MineBBS 会话实例。
+        cfg: 完整配置；读取 community.alerts_path / dm_path /
+            resources_path / alerts_limit / dm_limit，以及 Cookie 中的 UID。
+    返回：
+        dict：alerts（parse_alerts 结果）、dms（parse_dms 结果）、
+        resources（parse_my_resources 结果）、errors（分区名 → 错误摘要）。
+    异常：
+        任一请求遇到 WAF 抛 WafBlocked；其他分区级异常只记入 errors，
+        不影响其余分区返回。
+    """
     cm = cfg.get("community") or {}
     res = {"alerts": [], "dms": [], "resources": [], "errors": {}}
     try:
@@ -2980,6 +3144,12 @@ def parse_inventory(html):
     link_re = re.compile(r'<a\b[^>]*href="/tool-shop/(?:inventory/)?(\d+)/?"[^>]*>(.*?)</a>', re.S | re.I)
 
     def _row_item(am, context):
+        """把一条商品链接和所在行上下文解析成背包条目。
+
+        跳过含 <img> 的头像链接与过短标题；数量依次匹配「数量/剩余/次数」
+        与「xN / ×N」，到期时间匹配「过期/到期/有效期」后的日期片段。
+        返回 {id, title, count, expiry}，不是有效商品返回 None。
+        """
         inner = am.group(2)
         if "<img" in inner.lower():
             return None
@@ -3035,6 +3205,7 @@ def parse_shop_item_detail(html):
     dt/dd 中。买之前先读这些，能在提交表单前拦住余额不足，并把权限限制说清楚。
     """
     def _pair(label):
+        """从详情页的 dt/dd 行读取 label 对应的文本；找不到返回空串。"""
         m = re.search(r'<dt>\s*' + re.escape(label) + r'\s*</dt>\s*<dd[^>]*>(.*?)</dd>',
                       html, re.S)
         return _unescape_text(m.group(1)) if m else ""
@@ -3393,8 +3564,8 @@ def remove_cart_items(client, keys=None):
 def _cleanup_cart_items(client, keys):
     """失败后把本次新加进购物车的道具移出；清理失败不抛异常，返回是否成功。
 
-    只传本次 `added_keys`，不改动用户原本就在购物车里的商品。清理失败时
-    捕获并忽略异常，保证调用方能把真正的购买失败原因返回给用户。
+    只传本次 `added_keys`，只清理本次新加入的条目。清理过程中的异常单独捕获，
+    调用方继续返回原购买操作的结果。
     """
     try:
         r = remove_cart_items(client, keys)
@@ -3763,7 +3934,7 @@ def _buy_via_cart(client, res, sid, qty, info, shop_path, purchase_path):
     cart = parse_shop_checkout(ch)
     inv_before = _fetch_inventory(client)
     target_items = [it for it in cart["items"] if int(it.get("id") or 0) == sid_int]
-    # 只记录本次新加购的 key；后续失败清理只动这些 key，不碰购物车原有商品。
+    # 只记录本次新加购的 key；失败清理只删除这些条目。
     added_keys = []
     if not target_items:
         # 2. 加购前先检查购买页是否已提示限额 / 售罄 / 下架。
@@ -4002,7 +4173,7 @@ def do_thread_item_action(client, cfg, thread, kind="bump"):
     """尝试在主题页使用背包里的顶贴卡 / 高亮卡。
 
     thread 可以是完整 URL、/threads/xxx/ 或 slug。页面没有可用表单时返回
-    {ok: False, reason: ...}，不会硬提交。
+    {ok: False, reason: ...}。
     """
     raw = str(thread or "").strip()
     if not raw:
@@ -4070,11 +4241,25 @@ def maybe_auto_shop(client, cfg, state=None, on_msg=None):
         spent_by = {"bump": float(raw_spent or 0), "highlight": 0.0}
 
     def log(msg):
+        """把原因追加到结果列表，并同步通知可选的 on_msg 回调。"""
         res["reasons"].append(msg)
         if on_msg:
             on_msg(msg)
 
     def do_kind(kind, enabled, threads, item_id, item_cost, budget=None):
+        """处理自动商店中的一类操作（bump / highlight）。
+
+        参数：
+            kind: "bump" 或 "highlight"，用于去重键与分开记账。
+            enabled: 该类操作是否开启。
+            threads: 目标主题 URL / slug 列表。
+            item_id: 对应道具 ID。
+            item_cost: 单次价格，用于预算与结果汇总。
+            budget: 该类操作的每日预算上限；None 表示不限制。
+        行为：
+            跳过已尝试过的主题（state.shop_attempts.items），在预算内调用
+            do_thread_item_action()；失败、WAF 或异常按原有状态标记处理。
+        """
         if not enabled:
             return
         if not threads:
@@ -4174,11 +4359,21 @@ def _find_transfer_form(html, send_path):
 
 
 def do_transfer(client, cfg, to_user, amount, message=None, confirm=False):
-    """给站内用户转金粒。返回 dict（ok / message / to / amount）。
+    """向站内用户转出金粒，返回操作结果字典。
 
-    这是高风险写操作：调用方必须显式 confirm=True（CLI --yes / 面板输入确认）。
-    页面字段因 WAF 没抓到真实样本，这里按常见字段名自动识别（username/amount/
-    message 等），提交后检查错误提示和响应关键字；首次使用建议先手动转小额。
+    参数：
+        client: MineBBS 会话实例。
+        cfg: 完整配置；读取 transfer.send_path / message。
+        to_user: 收款用户名，不能为空。
+        amount: 转账金额，必须为正数；提交时去掉多余的小数零。
+        message: 附言；为 None 时使用配置里的默认附言。
+        confirm: 必须显式传 True 才会提交表单（CLI --yes / 面板确认）。
+    返回：
+        dict：ok、message、to、amount、form（识别出的用户 / 金额 / 附言字段名）。
+        confirm=False 时只解析页面并返回「未确认，没有提交转账」。
+    异常：
+        金额或用户名非法抛 ValueError；WAF 抛 WafBlocked；页面 HTTP 错误抛
+        RuntimeError。页面字段按常见字段名自动识别，提交后检查错误提示和流水。
     """
     tc = cfg.get("transfer") or {}
     send_path = resolve_site_url(tc.get("send_path") or "/credits/send-credit") or "/credits/send-credit"
@@ -4242,7 +4437,21 @@ def do_transfer(client, cfg, to_user, amount, message=None, confirm=False):
 
 
 def maybe_auto_transfer(client, cfg, state=None, wallet=None, on_msg=None):
-    """自动转账：默认关闭；开启后每天最多 max_per_day 次，按收款人列表轮换。"""
+    """按配置执行一次自动转账：默认关闭，按日限额和收款人轮换。
+
+    参数：
+        client: MineBBS 会话实例。
+        cfg: 完整配置；读取 transfer.auto_enabled / recipients / amount /
+            min_gold_reserve / max_per_day。
+        state: 可选的运行状态字典；用 transfer_today 记录日期、已转次数和
+            下一个收款人游标，跨天使游标延续。
+        wallet: 当前钱包金粒数；为 None 时在需要时请求首页读取。
+        on_msg: 可选字符串回调，用于输出跳过、成功、失败原因。
+    返回：
+        dict：ok、skipped、reason、to、amount，并合并 do_transfer() 的结果。
+        未开启、无收款人、金额非正、达到每日次数、余额低于保留线时返回
+        skipped=True 与具体原因；WAF 异常向上抛出。
+    """
     tc = cfg.get("transfer") or {}
     res = {"ok": False, "skipped": True, "reason": "", "to": "", "amount": 0.0}
     if not tc.get("auto_enabled", False):
@@ -4356,7 +4565,11 @@ def find_bonus_form(html):
 
 
 def search_threads(client, keyword):
-    """站内搜索，返回帖子链接列表。"""
+    """用站内搜索接口按关键词检索主题，返回 [(url, title)] 列表，最多 limit 条。
+
+    过程：读取搜索页表单 token → POST /search/search → 解析结果链接并去重。
+    WAF 抛 WafBlocked，登录失效由调用方按页面判定处理。
+    """
     st, html = client.get("/search/")
     if is_waf(st, html):
         raise WafBlocked()
@@ -4377,7 +4590,7 @@ def search_threads(client, keyword):
 
 
 def forum_threads(client, forum="water", page_from=1, page_to=2, keywords=None):
-    """版块列表里的主题链接（按标题关键词筛）。"""
+    """翻取指定水区版块列表，返回标题包含任一关键词的主题 [(url, title)]。"""
     out = []
     seen = set()
     for p in range(int(page_from), int(page_to) + 1):
@@ -4400,7 +4613,7 @@ def forum_threads(client, forum="water", page_from=1, page_to=2, keywords=None):
 
 
 def whats_new_threads(client, keywords, pages=2):
-    """全站「最新回复」里标题带关键词的帖子。"""
+    """翻取 /whats-new/posts/ 最新回复列表，返回标题包含任一关键词的主题 [(url, title)]。"""
     out = []
     seen = set()
     for p in range(1, max(1, int(pages)) + 1):
@@ -4438,6 +4651,7 @@ def discover_red_threads(client, cfg, state=None, deadline=None):
     cands = {}
 
     def late():
+        """本轮发现截止时间是否已到；deadline 为 None 时永不超时。"""
         return deadline is not None and time.time() >= deadline
 
     # 1) 全站最新回复里标题带关键词的（新红包基本都在这）
@@ -4495,7 +4709,11 @@ def discover_red_threads(client, cfg, state=None, deadline=None):
 
 
 def claim_red_packet(client, claim, thread_url, message):
-    """点「开」。返回 (ok, amount)。用钱包前后差判断。"""
+    """给指定红包帖提交 openBonus 表单并对比钱包前后差额。
+
+    返回 (ok, amount)：提交被 WAF 拦截抛 WafBlocked；页面错误或无表单
+    返回 (False, 0.0)；钱包差值为 0 视为已领过或已领完。
+    """
     w0 = current_wallet(client)
     human_pause(1.2, 3.8)
     st, html = client.post(claim["action"], {"_xfToken": claim["token"], "bonus_message": message},
@@ -4546,6 +4764,7 @@ def scan_red_packets(client, cfg, state, limit=None, on_msg=None):
     scan_deadline = started + budget if budget > 0 else None
 
     def late():
+        """本轮巡检是否到达时间上限；scan_timeout_seconds=0 时永不超时。"""
         return scan_deadline is not None and time.time() >= scan_deadline
 
     checked = state.setdefault("red_checked", {})
@@ -4724,7 +4943,7 @@ def online_mode(cfg):
 
 
 def _fmt_span(sec):
-    """秒数 → 人话：「2 小时 15 分」「45 分钟」「30 秒」。"""
+    """把秒数格式化为简短时长文本：优先显示小时与分钟，其次分钟，最后秒。"""
     sec = max(0, int(round(float(sec))))
     h, m, s = sec // 3600, (sec % 3600) // 60, sec % 60
     if h:
@@ -4824,7 +5043,7 @@ def next_online_beat(cfg, now=None):
 
 
 def online_due(cfg, state, now=None):
-    """守护循环用：现在是不是该发下一次在线心跳了。"""
+    """判断在线心跳是否到期：开启、处于在线窗口且已到 state.online_next 时返回 True。"""
     on = cfg.get("online") or {}
     if not on.get("enabled", True):
         return False
@@ -5022,7 +5241,7 @@ def _clear_line():
 
 
 def scan_spin_label(cfg):
-    """红包巡检转圈文案：把单轮时间上限一起标出来。"""
+    """生成巡检转圈提示，显示单轮时间上限；配置为 0 时返回「不限时」。"""
     lim = float((cfg.get("red_packet") or {}).get("scan_timeout_seconds", 60) or 0)
     return "最多 %g 秒，到点自动收工" % lim if lim else "不限时"
 
@@ -5059,7 +5278,7 @@ def spin(label, fn):
 
 
 def step_ok(text, detail=""):
-    """一行绿色 ✓ 回执；TTY 下带 · → • → ✓ 的小动画。"""
+    """打印成功回执：TTY 下播放 · → • → ✓ 小动画，随后输出绿色 ✓ 标题与说明。"""
     if sys.stdout.isatty():
         for ch in ("·", "•", "✓"):
             sys.stdout.write("\r\033[2K  " + fg(ch, GREEN) + " " + text + ("  " + dim(detail) if detail else ""))
@@ -5071,33 +5290,19 @@ def step_ok(text, detail=""):
 
 
 def step_fail(text, detail=""):
-    """一行红色 ✘ 回执。"""
+    """打印一行红色 ✘ 失败回执，第二行可选显示补充说明。"""
     _clear_line()
     say("  " + fg("✘", RED) + " " + text + ("  " + dim(detail) if detail else ""))
 
 
-def count_up(prefix, value, suffix, duration=0.55):
-    """数字滚动动画（终端下从 0 滚到 value）；非 TTY 直接打印结果。"""
-    if not sys.stdout.isatty() or duration <= 0:
-        say(f"  {prefix}{value:,.2f}{suffix}")
-        return
-    steps = 16
-    for i in range(steps + 1):
-        v = value * i / steps
-        sys.stdout.write("\r\033[2K  " + prefix + fg(f"{v:,.2f}", GOLD) + suffix)
-        sys.stdout.flush()
-        time.sleep(duration / steps)
-    sys.stdout.write("\n")
-
-
 def screen_clear():
-    """清屏（含回滚缓冲区）并把光标挪到左上角。"""
+    """清空可见屏幕与回滚缓冲区（ESC[3J ESC[2J ESC[H）并立即刷新输出。"""
     sys.stdout.write("\033[3J\033[2J\033[H")
     sys.stdout.flush()
 
 
 def fmt_money(v):
-    """金粒数格式化：千分位 + 两位小数，None 显示 —。"""
+    """格式化金额：千分位、两位小数；None 或无法转换的值显示「—」。"""
     if v is None:
         return "—"
     return f"{v:,.2f}"
@@ -5124,7 +5329,7 @@ def fmt_ts(ts):
 
 
 def _tail(path, n=5):
-    """读文件最后 n 行（读不到就返回空列表）。"""
+    """返回文本文件最后 n 行；文件不存在、为空或读取失败时返回空列表。"""
     try:
         with open(path, "r", encoding="utf-8", errors="ignore") as f:
             return [x.rstrip("\n") for x in f.readlines()[-n:]]
@@ -5133,7 +5338,7 @@ def _tail(path, n=5):
 
 
 def onoff(b):
-    """布尔开关 → 绿色的「开」/ 红色的「关」。"""
+    """把布尔值格式化为带颜色的「开 / 关」文本，用于状态卡与设置页。"""
     return fg("开", GREEN) if b else fg("关", RED)
 
 
@@ -5186,9 +5391,9 @@ def read_key(timeout=None):
     - 标准 CSI 方向键：ESC [ A/B/C/D，以及带修饰参数（ESC [ 1;5 C/D）
     - 应用模式 SS3 方向键：ESC O A/B/C/D/H/F（Termux / 部分终端会发）
     - Home/End/PageUp/PageDown 的常见 CSI 序列（ESC [ H/F/1~/4~/5~/6~）
-    - UTF-8 输入字符（按完整多字节读，不会把半个汉字留下）
+    - UTF-8 输入字符（按完整多字节读取）
     ESC 后等待 0.25 秒再判定为单独的 Esc，避免手机远程终端稍慢时把方向键
-    误判成 Esc；未知转义序列会一次读完，不会把残留字节留给下一个菜单。
+    误判成 Esc；未知转义序列一次读完，不残留到下一次读取。
     timeout 秒没按返回 None。
     """
     if os.name == "nt":
@@ -5382,12 +5587,25 @@ def read_clipboard():
 
 
 def _cookie_names_summary(pairs):
-    """给界面显示的 Cookie 字段摘要（只列字段名和个数，绝不显示值）。"""
+    """给界面显示的 Cookie 字段摘要（只列字段名和个数）。"""
     return "已解析 %d 项：%s" % (len(pairs), ", ".join(sorted(pairs.keys())[:6]))
 
 
 def first_run_wizard(app):
-    """第一次启动的向导：问 Cookie、问偏好、验证、保存。返回 True 表示配置成功。"""
+    """首次运行向导：读取 Cookie、验证登录、询问基础偏好并保存配置。
+
+    参数：
+        app: App 实例；使用并更新其 cfg / client / snap / err。
+    流程：
+        1. 展示 Cookie 获取说明，读取输入；空输入时从系统剪贴板兜底；
+        2. 校验并合并 Cookie，用临时配置请求首页验证登录；
+        3. 验证通过后保存 Cookie，并询问自动存银行、保留零钱、水楼回帖、
+           红包巡检、每日任务时间窗口与是否启动守护进程；
+        4. 所有修改都落在含新 Cookie 的配置副本上并写盘。
+    返回：
+        bool：配置保存成功并可以进入主面板返回 True；用户中断、Cookie 缺失、
+        格式错误、WAF 拦截、登录失效或网络异常返回 False。
+    """
     screen_clear()
     W = ui_width()
     say()
@@ -5493,7 +5711,28 @@ def first_run_wizard(app):
 
 
 class App:
-    """交互面板：状态卡 + 9 个菜单项 + 键盘循环。"""
+    """交互面板：主菜单、账户中心与各子页面的状态容器和事件循环。
+
+    职责划分：
+        bootstrap()        首次连接：拉首页 / 银行 / 资料 / VIP，执行启动自动任务；
+        refresh_quietly()  空闲时的静默刷新，失败只更新 self.err，不清屏；
+        draw()             主菜单整帧绘制，按终端行数在完整双卡与紧凑卡间切换；
+        action_*()         9 个菜单项对应的交互流程；
+        action_overview()  6 分页账户中心（总览 / 账本 / VIP / 社区 / 排行 / 商店）；
+        loop()             读键、切换菜单、触发动作与定时刷新。
+    状态字段：
+        cfg / state        当前配置与运行状态；
+        client             已连接的 MineBBS 会话；
+        snap / bank        首页快照与银行页解析结果；
+        profile / vip      个人主页资料与 VIP 解析结果；
+        community          社区动态缓存（按需懒加载）；
+        err                连接错误类别（no_cookie / waf / login / error:...）；
+        notice             启动自动任务留下的提示文本；
+        last_live          最近一次成功拉取数据的时刻，用于静默刷新计时。
+    说明：
+        面板内所有写操作在提交前都有确认步骤；读取型页面缓存到切换或刷新为止，
+        每次修改配置后由对应 action 重新读取，避免使用过期配置。
+    """
 
     def __init__(self):
         """加载配置和状态；client / snap / bank / profile / vip / err 等连上后再填。"""
@@ -5527,7 +5766,7 @@ class App:
         self.bank = b
 
     def _auto_sweep_bank(self):
-        """面板加载 / 静默刷新时顺手把钱包闲钱存银行（开了 auto_deposit 且够 1 金粒才动）。"""
+        """面板加载 / 静默刷新时一并把钱包闲钱存银行（开启 auto_deposit 且金额达到 1 金粒才执行）。"""
         bkcfg = self.cfg.get("bank") or {}
         if not bkcfg.get("auto_deposit", True):
             return None
@@ -5723,9 +5962,11 @@ class App:
         maxw = max(10, W - 4)
 
         def cut(text, n=None):
+            """按状态卡可用宽度截断文本；n 指定时使用 n 列。"""
             return clip(str(text), n or maxw)
 
         def row(left, right, color=MINT):
+            """拼一行「标签 · 值」，标签限宽 12 列，右侧按剩余列宽截断。"""
             l = clip(str(left), 12)
             return fg(l, color) + " · " + cut(right, max(4, maxw - dw(l) - 3))
 
@@ -5885,6 +6126,7 @@ class App:
         rows = term_rows()
 
         def build(compact):
+            """组装主菜单帧文本；compact 为紧凑单卡，极矮终端再去掉空行。"""
             tight = compact and rows < 23
             out = []
             if not compact:
@@ -5931,6 +6173,7 @@ class App:
             return out
 
         def height(lines):
+            """统计帧内所有字符串按换行拆分后的总行数。"""
             return sum(len(str(x).splitlines()) for x in lines)
 
         compact = rows < 38
@@ -6097,7 +6340,7 @@ class App:
 
     @staticmethod
     def _receipt(r):
-        """打印「今日战报」盒子（签到 / 红包 / 水楼 / 银行汇总）。"""
+        """打印「今日汇总」盒子：汇总签到、红包、水楼与银行操作结果。"""
         lines = []
         sign_reward = float(r.get("sign_earned", 50.0) or 0)
         lines.append("每日签到  " + (fg(f"+{sign_reward:.2f} 金粒", GREEN) if r.get("signed") else dim("今日已签")))
@@ -6119,11 +6362,11 @@ class App:
             if r.get("rate"):
                 lines.append("明天利息  " + fg(f"+{r['deposit_after'] * r['rate'] / 100:.2f} 金粒", GOLD))
         say()
-        say(hbox(f"今日战报 · {time.strftime('%m 月 %d 日')}", lines))
+        say(hbox(f"今日汇总 · {time.strftime('%m 月 %d 日')}", lines))
 
     # ---- 动作：红包巡检 --------------------------------------------------
     def action_scan(self):
-        """菜单 02：只跑一轮红包巡检。"""
+        """菜单 02：执行一轮红包巡检，展示翻帖 / 领取 / 用时回执，并同步钱包与巡检时间。"""
         screen_clear()
         say()
         say("  " + gradient("✦ 红包巡检", GOLD, MINT) + dim("   搜帖 → 看有没有红包 → 点「开」"))
@@ -6178,7 +6421,7 @@ class App:
 
     # ---- 动作：水楼回帖 --------------------------------------------------
     def action_water(self):
-        """菜单 03：只去官方水楼回一帖。"""
+        """菜单 03：向官方水楼提交一条回帖，输出成功、跳过或失败原因。"""
         screen_clear()
         say()
         say("  " + gradient("✦ 水楼回帖", GOLD, MINT))
@@ -6186,7 +6429,7 @@ class App:
         say(hbox("说明", [
             "官方水楼，版规允许灌水的地方。",
             "一天最多一帖，随机挑一句日常话。",
-            "会先看一会儿帖子，再慢慢打字。",
+            "提交前按页面读取时间与打字延迟执行。",
         ]))
         say()
         say("  现在回一帖？  Enter 确认 / q 取消")
@@ -6298,7 +6541,7 @@ class App:
             meta["ledger"] = summarize_ledger(rows, self.cfg)
 
         def _load_vip():
-            """VIP：重新解析兑换页。"""
+            """请求兑换页并刷新 self.vip；解析结果写入 meta 供 VIP 分页使用。"""
             vc = self.cfg.get("vip") or {}
             st, html = self.client.get(str(vc.get("upgrades_path") or "/account/upgrades"))
             if is_waf(st, html):
@@ -6366,6 +6609,7 @@ class App:
         def safe_load(tab, first=False):
             """加载一个分页；失败把原因写 meta['err']，WAF / 登录失效写到 self.err。"""
             def work():
+                """调用当前分页的加载器，成功后记录已加载集合与拉取时间。"""
                 LOADERS[tab]()
                 meta["loaded"].add(tab)
                 meta["last_fetch"] = time.time()
@@ -6409,16 +6653,16 @@ class App:
 
         # ---- 画面小组件 ----
         def cut(t, n=None):
-            """截断纯文本到指定显示宽度。"""
+            """把纯文本按显示列宽截断，超过宽度时以省略号结尾。"""
             return clip(str(t if t is not None else "—"), n or maxw)
 
         def kv(k, v, color=MINT):
-            """一行「标签 + 值」，整行不超过 maxw。"""
+            """生成「标签：值」一行文本，按 maxw 截断并保留标签颜色。"""
             l = clip(str(k), 8)
             return fg(l, color) + "  " + cut(v, max(4, maxw - dw(l) - 3))
 
         def line2(left, right, lcolor=None, rcolor=DIMC, lw=None):
-            """左对齐 + 右对齐的一行，总宽不超过 maxw。"""
+            """把左右两段文本拼成一整行，右侧对齐，总显示宽度不超过 maxw。"""
             r = clip(str(right), max(4, maxw // 2))
             use = max(4, (lw or maxw) - dw(r) - 1)
             l = clip(str(left), use)
@@ -6443,6 +6687,7 @@ class App:
 
         # ---- 各分页的 sections：[{title, lines}] ----
         def sections_overview():
+            """总览分页：账号资产、签到、在线时长与最近流水摘要。"""
             s = self.snap or {}
             b = self.bank or {}
             p = self.profile or {}
@@ -6557,6 +6802,7 @@ class App:
             return secs
 
         def sections_ledger():
+            """账本分页：汇总、近 7 日走势、按事件统计、资源销售与明细。"""
             led = meta["ledger"]
             rows = meta["rows"]
             if not led:
@@ -6607,6 +6853,7 @@ class App:
             return secs
 
         def sections_vip():
+            """VIP 分页：当前状态、到期提醒、套餐列表与自动续费开关。"""
             v = getattr(self, "vip", None) or {}
             vc = self.cfg.get("vip") or {}
             if not v:
@@ -6695,7 +6942,7 @@ class App:
                 secs.append(("可选套餐（%d 个 · ↑↓ 切换）" % len(opts), olines))
             note = [
                 "开启自动续费后，面板启动和每日流程开头会检查一次。",
-                "有效期内当前套餐没有续费按钮时只记录原因，不会乱提交；",
+                "有效期内当前套餐没有续费按钮时只记录原因，不提交续费；",
                 "页面给出购买入口才会花金粒续费；多套餐时按所选套餐续费。",
                 "站点每日 VIP 登录奖励在访问首页时自动到账，不需要额外操作。",
             ]
@@ -6703,6 +6950,7 @@ class App:
             return secs
 
         def sections_community():
+            """社区分页：未读提醒、最近私信与我的资源，空项显示原因。"""
             cm = meta.get("comm")
             if cm is None:
                 return [("社区动态", [dim("还没拉取到社区数据")])]
@@ -6741,6 +6989,7 @@ class App:
             return secs
 
         def sections_rank():
+            """排行分页：当前榜单前 5、我的排名与全部榜单名称。"""
             rk = meta.get("rank")
             keys = rank_keys
             cur_key = meta.get("rank_key") or keys[0]
@@ -6905,6 +7154,7 @@ class App:
                     "community": sections_community, "rank": sections_rank, "shop": sections_shop}
 
         def hint_for(tab):
+            """按当前分页和终端列数选择完整或缩短版底部按键提示。"""
             vip_opts = (getattr(self, "vip", None) or {}).get("options") or []
             vip_full = "←→/1-6 切页 · v 自动续费 · n 立即续费 · r 刷新 · q 返回"
             vip_short = "←→ 切页 · v 自动续费 · n 续费 · q 返回"
@@ -6930,6 +7180,7 @@ class App:
             return full if dw(full) <= cols - 2 else short
 
         def draw():
+            """拼出账户中心当前帧：标题、分页条、各分区盒子与底部按键提示。"""
             tab = meta["tab"]
             out = ["", "  " + gradient("✦ 账户中心", GOLD, MINT) + dim("  v%s" % VERSION)]
             # 分页条：选中的用金底黑字，其余变暗
@@ -7249,8 +7500,8 @@ class App:
                     page + 1, pages, start, end)
                 continue
             if cur == "shop" and key == "v":
-                # 商品详情只做只读预检，不打开购买页、不提交任何 POST；
-                # 留空会关闭已打开的详情，输入 #17 / 17 都可以。
+                # 商品详情只读取详情页做预检，不发 POST；
+                # 留空关闭已打开的详情，输入 #17 / 17 都可以。
                 raw = ask("要查看的商品 ID（留空关闭详情）：")
                 if not raw:
                     if meta.get("shop_detail"):
@@ -7898,7 +8149,16 @@ class App:
 
     # ---- 主循环 ----------------------------------------------------------
     def loop(self):
-        """主循环：整帧绘制；没按键时不重画，只在到点静默刷新后重画一次。"""
+        """主循环：绘制主菜单、等待按键并分发菜单动作。
+
+    行为：
+        - 每次循环先调用 draw() 画一帧；
+        - 有 Cookie 时按 ui.live_refresh_seconds 计算静默刷新时刻，
+          到期后 refresh_quietly() 再重画，不按 refresh_seconds 空转重画；
+        - q / esc 退出；↑↓ 或 k / j 移动菜单；1-9 直达对应菜单项并执行；
+          r 重新 bootstrap 拉取最新数据；
+        - 每个动作返回后重新读取轮询与刷新间隔。
+    """
         self.bootstrap()
         if self.err == "no_cookie":
             if first_run_wizard(self):
@@ -7906,6 +8166,7 @@ class App:
         idx = 0
 
         def timing():
+            """读取主循环轮询间隔与静默刷新间隔（秒），并套用最小值保护。"""
             ui_cfg = self.cfg.get("ui") or {}
             return (max(0.2, float(ui_cfg.get("refresh_seconds", 5) or 5)),
                     max(0.0, float(ui_cfg.get("live_refresh_seconds", 60) or 0)))
@@ -7987,7 +8248,7 @@ def _read_pid():
 
 
 def _pid_ok(pid):
-    """这个 PID 对应的进程还活着吗。"""
+    """检查 PID 对应进程是否存活；Windows 用 OpenProcess + GetExitCodeProcess，POSIX 用 kill(pid, 0)。"""
     if not pid or pid <= 0:
         return False
     if os.name == "nt":
@@ -8140,11 +8401,20 @@ def daemon_log(msg):
 
 
 def daemon_run():
-    """守护进程主体（`daemon run` / daemon start 拉起的子进程跑的就是它）。
+    """守护进程主体（`daemon run` 与 daemon_start 拉起的子进程都执行它）。
 
-    循环：每 tick_seconds 秒看一次 state 里的时间戳——
-    到 next_daily 就跑每日流程，到 next_scan 就巡检红包。
-    遇到 WAF / 登录失效 / 普通异常都不会退出，按配置的退避时间重试。
+    启动阶段：
+        检查是否已有存活实例，写入 daemon.pid，清理遗留的 daemon.stop，
+        加载配置与状态；缺少或已过期的 next_daily / next_scan 按配置重排。
+    循环阶段：
+        每 tick_seconds 秒比较一次时间戳：到 next_daily 执行每日流程，到
+        next_scan 巡检红包，并按 online 配置发送在线心跳。
+    异常处理：
+        WAF、登录态失效与普通异常分别记录日志并写入 state.last_error，按
+        配置的退避时间推后下一次任务；收到 daemon.stop 信号或 SIGTERM 后
+        清理 PID 文件并退出。
+    返回：
+        int：已有存活实例时返回 1，正常退出返回 0。
     """
     pid0 = _read_pid()
     if pid0 and pid0 != os.getpid() and _pid_ok(pid0):
@@ -8203,7 +8473,7 @@ def daemon_run():
                             f"{len(rr.get('claimed', []))} 个 · +{rr.get('earned', 0):.2f} 金粒 · 用时 {rr.get('elapsed', 0)}s" + tail
                             + ("" if rr.get("claimed") else ("（本轮没有红包）" if rr.get("timed_out") else ""))
                         )
-                        # 巡检后顺手把钱包闲钱存银行（开了 auto_deposit 才会动）
+                        # 巡检后按 auto_deposit 把钱包闲钱存银行
                         if (cfg.get("bank") or {}).get("auto_deposit", True):
                             try:
                                 bk = do_deposit(client, cfg)
@@ -8281,7 +8551,15 @@ def daemon_run():
 
 
 def daemon_start():
-    """后台拉起守护进程（脱离终端），等它写好 PID 后报下次时间。"""
+    """在后台拉起守护进程并等待其就绪。
+
+    先检查 daemon.pid 对应的进程是否存活，已运行则直接返回 0。清理
+    daemon.stop 后以脱离终端的方式启动 `daemon run`：POSIX 使用
+    start_new_session，Windows 优先 pythonw.exe + DETACHED_PROCESS。
+    子进程标准输出和错误追加到 daemon.log，父进程立即关闭日志句柄。
+    启动后按 daemon.start_timeout_seconds 轮询 PID 文件，就绪则打印 PID、
+    下次每日任务与下次巡检时间并返回 0；超时返回 1 并提示查看日志。
+    """
     pid = _read_pid()
     if pid and _pid_ok(pid):
         say(f"守护进程已经在跑了（pid {pid}）")
@@ -8333,7 +8611,13 @@ def daemon_start():
 
 
 def daemon_stop():
-    """优雅停止守护进程：写 daemon.stop 标志 → 等退出 → 兜底 SIGTERM → 清文件。"""
+    """优雅停止守护进程。
+
+    先确认 PID 对应进程存活；未运行时清理残留 daemon.pid 并返回 0。
+    运行中时写入 daemon.stop 作为停止信号，在 daemon.stop_timeout_seconds
+    内每 0.5 秒检查进程是否退出；超时后发送 SIGTERM 兜底。最后删除
+    daemon.pid 与 daemon.stop，保证状态文件不残留。
+    """
     pid = _read_pid()
     if not (pid and _pid_ok(pid)):
         say("守护进程没在跑")
@@ -8388,7 +8672,6 @@ MIRROR_HOSTS = (
 UPDATE_MIRRORS = tuple(
     "https://%s/gh/%s@2/minebbs_auto.py" % (host, REPO) for host in MIRROR_HOSTS
 )
-UPDATE_MIRROR = UPDATE_MIRRORS[0]  # 兼容旧引用
 
 
 def _jsdelivr_latest_tag(timeout=6):
@@ -8505,7 +8788,7 @@ def _windows_autostart_command(script_path=None, python_exe=None):
 
 
 def _schtasks_query():
-    """Windows 计划任务是否已存在。"""
+    """用 schtasks /Query 查询 MineBBS-Auto 任务是否已注册；存在返回 True。"""
     exe = shutil.which("schtasks")
     if not exe:
         return False
@@ -8595,7 +8878,7 @@ def _launchd_plist(script_path, python):
 
 
 def _autostart_path(kind):
-    """各平台开机自启文件落地路径。"""
+    """按自启类型返回对应的文件路径：Termux:Boot 脚本、systemd 单元或 launchd plist。"""
     if kind == "termux":
         return os.path.join(os.path.expanduser("~"), ".termux", "boot", "minebbs-auto.sh")
     if kind == "systemd":
@@ -8606,9 +8889,17 @@ def _autostart_path(kind):
 
 
 def cmd_withdraw(args):
-    """`withdraw 100` / `withdraw --all`：从银行取款回钱包（必须 --yes 才提交）。
+    """`withdraw 100` / `withdraw --all`：从银行取款回钱包。
 
-    真正提交的取款会按手动操作写入 history.jsonl；--dry-run 不写历史。
+    参数：
+        args.amount: 取款金额；args.all 为 True 时取当前存款的整数部分。
+        args.dry_run: 只解析银行页和取款表单并检查金额，不提交。
+        args.yes: 确认提交；未带 --yes 且未带 --dry-run 时直接拒绝。
+    行为：
+        --all 先读银行页取 floor(存款)；--dry-run 不写历史；真正提交后
+        record_withdraw() 向 history.jsonl 追加手动记录。
+    返回：
+        int 退出码：0 成功或跳过，1 参数 / 页面 / 执行失败，2 WAF 拦截。
     """
     cfg = load_config()
     if not args.yes and not args.dry_run:
@@ -8665,7 +8956,13 @@ def cmd_withdraw(args):
 
 
 def cmd_ledger(args):
-    """`ledger [--pages N] [--csv]`：统计金粒流水、资源销售，可导出 CSV。"""
+    """`ledger [--pages N] [--csv] [--out 路径] [--json]`：金粒流水账本。
+
+    翻取 /credits/transactions/ 至多 N 页（默认 ledger.max_pages），用
+    summarize_ledger() 汇总总收入、总支出、净增、今日 / 本月、按事件与资源
+    销售统计；--csv 时导出到 exports/ 或 --out 指定路径；--json 直接输出
+    汇总、原始流水与 CSV 路径。返回 0 成功，2 WAF 拦截，1 其他错误。
+    """
     cfg = load_config()
     client = MineBBS(cfg)
     try:
@@ -8708,7 +9005,12 @@ def cmd_ledger(args):
 
 
 def cmd_rank(args):
-    """`rank [--key brcb] [--me]`：看排行榜；--me 查自己排名。"""
+    """`rank [--key brcb] [--me] [--json]`：查看排行榜或自己的排名。
+
+    未指定 --key 时拉取全部配置榜单；带 --me 但未指定 --key 时优先选
+    brcb（金粒榜），否则取返回的第一张榜，再按当前 UID 翻页查找我的排名。
+    --json 原样输出 fetch_leaderboard() 的结果。
+    """
     cfg = load_config()
     client = MineBBS(cfg)
     uid = cookie_uid(cfg)
@@ -9071,10 +9373,19 @@ def cmd_community(args):
 
 
 def cmd_report(args):
-    """`report [--days 7] [--offline] [--save]`：最近 N 天收支 / 执行周报。
+    """`report [--days 7] [--offline] [--save] [--json]`：最近 N 天收支与执行周报。
 
-    每日流程与手动操作分开统计：每日流程只数没有 kind 字段的记录；手动
-    买商品 / VIP 续费 / 转账 / 取款按成功次数和金额汇总到「手动操作」。
+    参数：
+        args.days: 统计窗口天数，钳制在 1–90，默认 7；
+        args.offline: 只读 history.jsonl 与本地状态，不联网拉流水；
+        args.save: 把文本周报写入 exports/ 并返回路径；
+        args.json: 输出结构化 JSON。
+    统计口径：
+        每日流程只统计没有 kind=manual 的记录；手动买商品 / VIP 续费 / 转账 /
+        取款按 action 分开汇总成功次数、失败次数与金额，取款按次数和合计
+        金额展示；联网时额外合并金粒流水并按币种汇总。
+    返回：
+        0 输出成功；联网拉取失败时按命令实现返回对应非零退出码。
     """
     cfg = load_config()
     days = max(1, min(90, int(args.days or 7)))
@@ -9179,7 +9490,12 @@ def cmd_report(args):
 
 
 def cmd_history(args):
-    """`history [N]`：查看最近的执行记录和手动操作记录（--json 输出原始 JSON）。"""
+    """`history [N] [--json]`：查看最近的每日流程与手动操作记录。
+
+    N 限制在 1–200，默认 15；按时间从旧到新显示。每日流程记录汇总签到、
+    红包、存银行和水楼结果；kind=manual 记录显示操作类型、成功标记与摘要，
+    失败时附上原因。--json 输出 load_history() 的原始记录列表。
+    """
     n = getattr(args, "limit", None) or 15
     try:
         n = max(1, min(200, int(n)))
@@ -9227,7 +9543,16 @@ def cmd_history(args):
 
 
 def cmd_update(args):
-    """`update`：从 GitHub 最新 Release 取新版 minebbs_auto.py 并替换自身。"""
+    """`update [--check] [--force]`：检查并安装新版本 minebbs_auto.py。
+
+    候选来源由 _update_candidates() 生成：GitHub Release 直链、jsDelivr 精确
+    版本节点与 @2 兜底。逐个下载字节内容后，_check_update_payload() 校验
+    载荷声明版本与 VERSION 一致；低于当前版本的结果一律丢弃，--force 也不会
+    接受旧版本。最终选择版本号最高的候选。
+    返回：
+        0 已是最新或更新成功；1 检查 / 下载 / 校验失败。命令会更新脚本自身，
+        其他文件（配置、状态、安装脚本）保持不变。
+    """
     say("当前版本  v" + VERSION)
     raw = None
     ver = ""
@@ -9409,12 +9734,16 @@ def cmd_autostart(args):
 # ---------------------------------------------------------------------------
 
 def ts():
-    """当前时间字符串，命令行日志前缀用。"""
+    """返回「YYYY-MM-DD HH:MM:SS」格式的本地时间字符串，用于命令行日志前缀。"""
     return time.strftime("%Y-%m-%d %H:%M:%S")
 
 
 def cmd_run(args):
-    """`run`：无人值守跑一轮每日流程。"""
+    """`run [--jitter] [--no-scan] [--no-water]`：执行一轮每日流程并保存历史。
+
+    --jitter 先随机等待 0~900 秒；--no-scan / --no-water 跳过对应步骤。
+    返回 0 成功，2 WAF 拦截，3 登录态失效，1 其他失败。
+    """
     cfg = load_config()
     state = load_state()
     if args.jitter:
@@ -9444,7 +9773,10 @@ def cmd_run(args):
 
 
 def cmd_scan(args):
-    """`scan`：只巡检红包。"""
+    """`scan`：只执行一轮红包巡检并保存状态，巡检后按配置自动存银行。
+
+    输出翻帖数、领取数与金额；WAF 返回 2，登录失效返回 3。
+    """
     cfg = load_config()
     state = load_state()
     try:
@@ -9523,7 +9855,14 @@ def cmd_water(args):
 
 
 def cmd_online(args):
-    """`online`：查看在线挂机状态；加 `--beat` 立刻发一次心跳。"""
+    """`online [--beat]`：查看在线挂机状态，或立刻发送一次心跳。
+
+    不带 --beat 时打印开关、模式、计划窗口、当前在线判断、心跳间隔、轮换
+    路径与上次 / 下次心跳时间。带 --beat 时调用 do_online_beat()，成功后
+    保存 state 并输出访问路径、累计次数与下次时间。
+    返回：
+        0 成功，1 心跳失败或普通错误，2 WAF 拦截，3 登录态失效。
+    """
     cfg = load_config()
     state = load_state()
     on_cfg = cfg.get("online") or {}
@@ -9570,7 +9909,12 @@ def cmd_online(args):
 
 
 def cmd_status(args):
-    """`status`：打印账户概览。"""
+    """`status`：打印账户概览并以 0/1/2/3 返回状态。
+
+    只读请求首页、银行页与个人主页，输出账号、签到、钱包、银行、本月奖励、
+    在线时长与注册时间。WAF 返回 2，登录失效返回 3，其他异常返回 1；
+    单个资料块解析失败不阻断其余字段输出。
+    """
     cfg = load_config()
     try:
         client = MineBBS(cfg)
@@ -9656,7 +10000,7 @@ def cmd_cookie(args):
         client = MineBBS(trial)
         html, snap = fetch_home(client)
         client.sync_cookies()
-        # 新旧 cookie 碰巧相同时 sync_cookies 不会写盘，这里显式保存一次
+        # 新旧 Cookie 相同时 sync_cookies 跳过写盘，这里显式保存一次
         save_config(trial)
         say(f"✓ Cookie 有效并已保存：{snap['username']}")
         return 0
@@ -9672,7 +10016,12 @@ def cmd_cookie(args):
 
 
 def cmd_daemon(args):
-    """`daemon start|stop|status|run|log`。"""
+    """`daemon start|stop|status|run|log`：守护进程控制入口。
+
+    start / stop / run 分别转交 daemon_start() / daemon_stop() / daemon_run()；
+    log 打印日志末尾 ui.log_lines 行；status 默认动作，输出运行状态、
+    PID、下次每日 / 巡检 / 心跳时间与上次错误。
+    """
     act = args.action or "status"
     if act == "start":
         return daemon_start()
@@ -9702,14 +10051,20 @@ def cmd_daemon(args):
 
 
 def _is_auth_error(text):
-    """判断错误文本是否属于 WAF / 登录态问题。"""
+    """判断 state.last_error 或日志文本是否属于 WAF / 登录态失效提示，
+
+    用于 doctor 输出针对性的排查建议；普通网络或页面错误返回 False。
+    """
     s = str(text or "").lower()
     return s.startswith(("waf", "login")) or any(k in s for k in (
         "安全验证", "安全检测", "登录失效", "cookie 失效", "sl_jwt", "http 468"))
 
 
 def _daemon_log_hint():
-    """从 daemon.log 末尾 4KB 找最近一条异常记录，没有返回空串。"""
+    """从 daemon.log 末尾 4KB 逆序查找最近一条包含 WAF、登录失效、错误或异常的日志行；
+
+    文件不存在、读取失败或没有匹配行时返回空串。
+    """
     if not os.path.exists(LOG_PATH):
         return ""
     try:
@@ -9858,7 +10213,7 @@ def _mask_config(cfg):
 
 
 def _cfg_leaf_value(cfg, path):
-    """读取点号路径的当前值；不存在返回 (False, None)。"""
+    """按点号路径读取嵌套配置值，返回 (是否存在, 值)；路径中任一层不是字典或缺少该键时返回 (False, None)。"""
     node = cfg
     for part in path.split("."):
         if not isinstance(node, dict) or part not in node:
@@ -9868,7 +10223,12 @@ def _cfg_leaf_value(cfg, path):
 
 
 def _parse_cfg_value(path, text, current=None):
-    """把命令行里的字符串按当前默认值的类型转成 bool / int / float / list / 字符串。"""
+    """把 config --set 的文本值按当前字段类型解析。
+
+    bool 接受 true/false/1/0/yes/no/on/off/是/否/开/关；数字按 int 或 float
+    转换；列表接受 JSON 数组（最多保留 200 项）或逗号分隔文本；其余按
+    字符串处理。类型不匹配时抛 ValueError，由 cmd_config() 转为退出码 1。
+    """
     raw = str(text).strip()
     if isinstance(current, bool):
         low = raw.lower()
@@ -9895,7 +10255,14 @@ def _parse_cfg_value(path, text, current=None):
 
 
 def cmd_config(args):
-    """`config [--set 键=值 ...]`：查看或修改当前生效配置；`--json` 输出脱敏 JSON。"""
+    """`config [--set 键=值 ...] [--json]`：查看或修改当前生效配置。
+
+    --set 可重复，格式为 KEY=VALUE；KEY 必须存在于 CONFIG_NOTES，拒绝修改
+    cookies 及其子键，值按原字段类型解析（布尔、数字、列表、字典、字符串）。
+    所有修改成功后一次性 save_config()。默认输出当前生效配置（含默认值合并）
+    与逐项说明；--json 输出脱敏后的配置对象，Cookie 值不会出现在输出中。
+    返回 0 成功，1 参数或键值非法。
+    """
     cfg = load_config()
     sets = getattr(args, "set", None) or []
     if sets:
@@ -9959,7 +10326,22 @@ def cmd_config(args):
 
 
 def main():
-    """命令行入口：解析子命令并分发；无子命令时进交互面板。"""
+    """命令行入口：配置标准输出编码、解析子命令并分发处理函数。
+
+    流程：
+        1. Python 3.7+ 尝试 reconfigure UTF-8 输出；Windows + Python 3.6
+           用 TextIOWrapper 包装 stdout，避免中文与框线字符编码失败。
+        2. argparse 注册全部子命令（run / scan / deposit / water / online /
+           status / history / cookie / update / autostart / daemon / doctor /
+           withdraw / ledger / rank / vip / shop / transfer / community /
+           report / config），--version 输出 VERSION。
+        3. 无子命令时检查 stdin / stdout 都是 TTY：不是 TTY 则打印可用的一次性
+           命令并返回 1；是 TTY 则启动 App().loop()，KeyboardInterrupt 时正常
+           退出并返回 0。
+        4. 有子命令时调用 args.func(args)，返回值转为进程退出码。
+    返回：
+        int 进程退出码。
+    """
     if hasattr(sys.stdout, "reconfigure"):
         try:
             sys.stdout.reconfigure(encoding="utf-8", errors="replace")

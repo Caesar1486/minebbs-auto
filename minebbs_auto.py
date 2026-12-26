@@ -59,7 +59,7 @@ import urllib.parse
 import urllib.request
 from datetime import datetime, timedelta
 
-VERSION = "2.6.3"
+VERSION = "2.6.4"
 BASE = "https://www.minebbs.com"
 
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -479,8 +479,9 @@ DEFAULT_CONFIG = {
     "vip": {
         "auto_renew": False,           # 到期前自动花金粒续月度会员（默认关；开启后启动 / 每日流程开头的「开始时候」自动检查）
         "renew_days_before": 2,        # 剩余天数 <= 这个值就续费（天）
-        "upgrade_id": 1,               # 月度会员的升级 ID（/account/upgrades/<id>/purchase）
-        "cost_gold": 1000,             # 续一个月要花多少金粒（只用于余额判断和提示）
+        "upgrade_id": 1,               # 兼容旧配置的升级 ID（页面能解析出套餐时按套餐名/ID 选择）
+        "preferred_plan": "",          # 续费优先套餐名或升级 ID；留空=当前套餐/最便宜可购套餐
+        "cost_gold": 1000,             # 兜底续费价（页面读不到套餐价时用于余额判断和提示）
         "min_gold_reserve": 100,       # 续费后钱包至少还要剩多少金粒，低了就不续
         "upgrades_path": "/account/upgrades",  # 兑换 VIP 页面
         "remind_days": [3, 1],         # 到期前哪几天在面板提醒
@@ -618,8 +619,9 @@ CONFIG_NOTES = {
     "ui.log_lines": "「看完整日志」显示几行",
     "vip.auto_renew": "是否到期前自动花金粒续月度会员（默认关；开启后在启动和每日流程开头检查）",
     "vip.renew_days_before": "剩余天数 <= 这个值就自动续费（天）",
-    "vip.upgrade_id": "月度会员的升级 ID（续费地址 /account/upgrades/<id>/purchase）",
-    "vip.cost_gold": "续一个月要花多少金粒（用于余额判断和提示）",
+    "vip.upgrade_id": "兼容旧配置的升级 ID（续费地址 /account/upgrades/<id>/purchase）",
+    "vip.preferred_plan": "续费优先套餐（套餐名或升级 ID；留空自动选当前套餐或最便宜可购套餐）",
+    "vip.cost_gold": "兜底续费价（页面读不到套餐价时用于余额判断和提示）",
     "vip.min_gold_reserve": "续费后钱包至少保留多少金粒，低了就不续",
     "vip.upgrades_path": "兑换 VIP 页面路径",
     "vip.remind_days": "到期前哪几天在面板提醒续费",
@@ -1588,62 +1590,332 @@ def _page_error(html):
 
 # ---- VIP 会员 -------------------------------------------------------------
 
-def parse_vip(html, now=None):
-    """解析 /account/upgrades 页面里的 VIP 状态。
+_VIP_PRICE_RE = re.compile(r"([\d,]+(?:\.\d+)?)\s*(金粒|钻石|紫水晶)\s*(?:/\s*([^\s<，,;；)）]+))?")
+_VIP_PURCHASE_RE = re.compile(r'(?:href|action)=["\'](/account/upgrades/(\d+)/purchase[^"\']*)["\']')
 
-    返回 dict：
-      active       当前是否在有效期内
-      name         升级名称（如「兑换月度会员」）
-      expires_ts   到期时间戳（读不到为 None）
-      expires_text 页面上的到期时间文本
-      days_left    剩余天数（按整天向下取整，已过期为 0；比如还剩 2 天 3 小时显示 2）
-      expired      是否已过期
-      cost         续一个月要多少金粒（页面提示里的数字）
-      upgrade_id   升级 ID（从购买链接里读）
-      purchase_url 购买 / 续费入口（页面没有时为 None）
-      renewable    页面上是否有可用购买入口
+
+def _vip_option_price_text(opt):
+    """把一个套餐的「价格 + 币种 + 周期」拼成可读文本。"""
+    if not opt or opt.get("cost") is None:
+        return "价格未知"
+    txt = "%s %s" % (fmt_money(opt.get("cost")), opt.get("currency") or "金粒")
+    if opt.get("period"):
+        txt += " / " + str(opt["period"])
+    return txt
+
+
+def _vip_headings(html):
+    """返回所有 block-header 的位置和文本，用来判断某个升级项属于已购还是可购区。"""
+    out = []
+    for m in re.finditer(r'<h[1-6]\b[^>]*class="[^"]*block-header[^"]*"[^>]*>(.*?)</h[1-6]>', html, re.S):
+        out.append((m.start(), _unescape_text(m.group(1))))
+    return out
+
+
+def _vip_heading_at(heads, pos):
+    text = ""
+    for hpos, htxt in heads:
+        if hpos > pos:
+            break
+        text = htxt
+    return text
+
+
+def _iter_vip_li_blocks(html):
+    """按 li 深度切出每个升级项的外层 <li> 块。
+
+    页面里套餐说明还嵌着 <ul><li>特权…</li></ul>，不能用非贪婪正则切 li，
+    这里做一次简单的标签深度扫描，拿到完整的外层块。
+    """
+    depth = 0
+    start = None
+    for m in re.finditer(r'<li\b[^>]*>|</li>', html, re.I):
+        tok = m.group(0).lower()
+        if tok.startswith("</"):
+            if depth > 0:
+                depth -= 1
+            if depth == 0 and start is not None:
+                yield start, html[start:m.end()]
+                start = None
+        else:
+            if depth == 0:
+                start = m.start()
+            depth += 1
+
+
+def _parse_vip_option_block(block, heading=""):
+    """解析单个升级项 HTML；不是升级项返回 None。"""
+    nm = re.search(r'<label[^>]*class="[^"]*formRow-label[^"]*"[^>]*>(.*?)</label>', block, re.S)
+    if not nm:
+        return None
+    name = _unescape_text(nm.group(1)).strip(" ：:")
+    hint = re.search(r'<dfn[^>]*class="[^"]*formRow-hint[^"]*"[^>]*>(.*?)</dfn>', block, re.S)
+    hint_txt = _unescape_text(hint.group(1)) if hint else ""
+    cost = currency = period = None
+    pm = _VIP_PRICE_RE.search(hint_txt)
+    if not pm:
+        pm = re.search(r'<dt>\s*(?:价格|续费价)\s*</dt>\s*<dd[^>]*>(.*?)</dd>', block, re.S)
+        if pm:
+            pm = _VIP_PRICE_RE.search(_unescape_text(pm.group(1)))
+    if pm:
+        cost, currency = _num(pm.group(1)), pm.group(2)
+        period = (pm.group(3) or "").strip() or None
+    purchase_url = upgrade_id = None
+    ur = _VIP_PURCHASE_RE.search(block)
+    if ur:
+        purchase_url = ur.group(1)
+        upgrade_id = int(ur.group(2))
+    if upgrade_id is None:
+        im = re.search(r'name="upgrade_id"[^>]*value="(\d+)"', block)
+        if im:
+            upgrade_id = int(im.group(1))
+    tm = re.search(r'<time\b[^>]*data-timestamp="(\d+)"[^>]*>(.*?)</time>', block, re.S)
+    expires_ts = int(tm.group(1)) if tm else None
+    expires_text = _unescape_text(tm.group(2)) if tm else ""
+    purchased = ("已购买" in heading) or ("已购" in heading) or (expires_ts is not None)
+    if cost is None and not purchase_url and expires_ts is None:
+        return None
+    return {
+        "name": name, "cost": cost, "currency": currency or "", "period": period,
+        "upgrade_id": upgrade_id, "purchase_url": purchase_url,
+        "expires_ts": expires_ts, "expires_text": expires_text,
+        "purchased": bool(purchased), "available": bool(purchase_url),
+    }
+
+
+def _dedupe_vip_options(options):
+    """同名或同升级 ID 的项合并。
+
+    已购区通常不写升级 ID、可购区带 ID，同一套餐在已到期页面会同时出现
+    两块；这里按「ID 对得上或名字相同」合并成一项，保留到期时间并补上
+    购买入口，避免界面重复列出同一个套餐。
+    """
+    out = []
+    for o in options:
+        o = dict(o)
+        base = None
+        for cand in out:
+            same_id = (o.get("upgrade_id") is not None
+                       and cand.get("upgrade_id") is not None
+                       and o["upgrade_id"] == cand["upgrade_id"])
+            same_name = (o.get("name") and cand.get("name")
+                         and o["name"] == cand["name"])
+            if same_id or same_name:
+                base = cand
+                break
+        if base is None:
+            o["available"] = bool(o.get("purchase_url"))
+            out.append(o)
+            continue
+        purchase_src = base if base.get("purchase_url") else (
+            o if o.get("purchase_url") else None)
+        expiry_src = base if base.get("expires_ts") is not None else (
+            o if o.get("expires_ts") is not None else None)
+        for k, v in o.items():
+            if base.get(k) in (None, "", False) and v not in (None, "", False):
+                base[k] = v
+        if purchase_src is not None:
+            # 价格/入口以带购买链接的区块为准（可能是站点刚调过价）
+            for k in ("purchase_url", "upgrade_id", "cost", "currency", "period"):
+                if purchase_src.get(k) not in (None, ""):
+                    base[k] = purchase_src[k]
+        if expiry_src is not None:
+            base["expires_ts"] = expiry_src.get("expires_ts")
+            base["expires_text"] = expiry_src.get("expires_text") or ""
+        base["purchased"] = bool(base.get("purchased") or o.get("purchased"))
+        base["available"] = bool(base.get("purchase_url"))
+    return out
+
+def _current_vip_option(options, vip=None):
+    """在套餐列表里找当前生效/已购的那个套餐。"""
+    vip = vip or {}
+    opts = options or []
+    vid = vip.get("upgrade_id")
+    vname = vip.get("name") or ""
+    for o in opts:
+        if vid is not None and o.get("upgrade_id") is not None and o.get("upgrade_id") == vid:
+            return o
+    for o in opts:
+        if vname and o.get("name") == vname:
+            return o
+    for o in opts:
+        if o.get("purchased") or o.get("expires_ts") is not None:
+            return o
+    return None
+
+
+def pick_vip_option(vip, preferred=None, require_purchase=False):
+    """从解析出的套餐里挑一个。
+
+    - preferred 可以填套餐名或升级 ID；填了就按它选，找不到返回 None（不偷换套餐）。
+    - require_purchase=True 时只考虑有购买入口的套餐：优先当前套餐；如果当前
+      套餐在有效期内且没有入口，绝不自动改买别的套餐；已到期或没有当前套餐时，
+      选最便宜的可购买套餐。
+    - require_purchase=False 用于界面展示：优先当前套餐，其次最便宜的套餐。
+    """
+    vip = vip or {}
+    opts = list(vip.get("options") or [])
+    if not opts and vip.get("purchase_url"):
+        opts = [{
+            "name": vip.get("name") or "", "cost": vip.get("cost"),
+            "currency": vip.get("currency") or "金粒", "period": vip.get("period"),
+            "upgrade_id": vip.get("upgrade_id"), "purchase_url": vip.get("purchase_url"),
+            "expires_ts": vip.get("expires_ts"), "expires_text": vip.get("expires_text"),
+            "purchased": bool(vip.get("expires_ts") is not None), "available": True,
+        }]
+    if not opts:
+        return None
+    pref = "" if preferred is None else str(preferred).strip()
+    if pref:
+        for o in opts:
+            if pref == str(o.get("name") or "") or pref == str(o.get("upgrade_id") or ""):
+                if require_purchase and not o.get("purchase_url"):
+                    return None
+                return o
+        return None
+    if require_purchase:
+        cands = [o for o in opts if o.get("purchase_url")]
+        if not cands:
+            return None
+        cur = _current_vip_option(opts, vip)
+        if cur and cur.get("purchase_url"):
+            return cur
+        if cur and vip.get("active"):
+            # 当前套餐有效且没有续费入口，不擅自换成其他档位
+            return None
+        return min(cands, key=lambda o: (o.get("cost") is None, o.get("cost") or 0))
+    cur = _current_vip_option(opts, vip)
+    if cur:
+        return cur
+    return min(opts, key=lambda o: (o.get("cost") is None, o.get("cost") or 0))
+
+
+def parse_vip(html, now=None):
+    """解析 /account/upgrades 页面里的 VIP 状态与所有可识别套餐。
+
+    页面结构：每个套餐是 listPlain 里的一个 <li>，里面用 formRow-label 放
+    套餐名、formRow-hint 放价格（如「1000金粒 / 月」），已购套餐带到期时间，
+    可购买套餐带 /account/upgrades/<id>/purchase 链接。解析时把所有套餐都
+    收进 options，不假定站点只有一个月度档；顶部字段保持旧版兼容，指向当前
+    套餐（没有当前套餐时指向最便宜的可购买套餐）。
+
+    返回 dict 字段：
+      active / expired / days_left / expires_ts / expires_text / name / cost /
+      upgrade_id / purchase_url / renewable  兼容旧字段
+      currency / period                       当前套餐的币种与周期
+      options   所有套餐：[{name, cost, currency, period, upgrade_id,
+                 purchase_url, expires_ts, expires_text, purchased, available}]
     """
     now = time.time() if now is None else float(now)
+    options = []
+    heads = _vip_headings(html)
+    for st, block in _iter_vip_li_blocks(html):
+        opt = _parse_vip_option_block(block, _vip_heading_at(heads, st))
+        if opt:
+            options.append(opt)
+    if not options:
+        # 兼容没有外层 li 的旧模板 / 测试夹具：按 formRow 的 dl 块再找一遍
+        for m in re.finditer(r'<dl\b[^>]*class="[^"]*formRow[^"]*"[^>]*>(.*?)</dl>', html, re.S):
+            opt = _parse_vip_option_block(m.group(0), _vip_heading_at(heads, m.start()))
+            if opt:
+                options.append(opt)
+    if not options:
+        # 更老的纯 div 模板：直接从「已购买升级资格」往后截一段找标签/价格/到期时间
+        idx = html.find("已购买升级资格")
+        if idx >= 0:
+            opt = _parse_vip_option_block(html[idx:idx + 6000], "已购买升级资格")
+            if opt:
+                options.append(opt)
+    options = _dedupe_vip_options(options)
+
+    # 全局购买入口：部分模板把购买按钮放在 formRow 外面，旧版也是整页搜一次
+    gurl = gid = None
+    gm = _VIP_PURCHASE_RE.search(html)
+    if gm:
+        gurl, gid = gm.group(1), int(gm.group(2))
+    if gurl:
+        # 页面只有一个套餐或能按 ID 对上时补到对应套餐上
+        attached = [o for o in options if o.get("purchase_url") == gurl or o.get("upgrade_id") == gid]
+        if attached:
+            for o in attached:
+                if not o.get("purchase_url"):
+                    o["purchase_url"] = gurl
+                if o.get("upgrade_id") is None:
+                    o["upgrade_id"] = gid
+                o["available"] = True
+        elif len(options) == 1 and not options[0].get("purchase_url"):
+            options[0]["purchase_url"] = gurl
+            options[0]["upgrade_id"] = gid
+            options[0]["available"] = True
+
+    # 没有 formRow-label 的老页面：用整页价格/购买链接兜底
+    fallback_cost = fallback_cur = fallback_period = None
+    fm = re.search(r'([\d,]+)\s*(金粒|钻石|紫水晶)\s*/\s*月', html)
+    if fm:
+        fallback_cost, fallback_cur, fallback_period = _num(fm.group(1)), fm.group(2), "月"
+    if not options and (fallback_cost is not None or gurl):
+        opt = {
+            "name": "", "cost": fallback_cost, "currency": fallback_cur or "",
+            "period": fallback_period, "upgrade_id": gid, "purchase_url": gurl,
+            "expires_ts": None, "expires_text": "", "purchased": False,
+            "available": bool(gurl),
+        }
+        options.append(opt)
+    options = _dedupe_vip_options(options)
+
     d = {
         "active": False, "name": "", "expires_ts": None, "expires_text": "",
-        "days_left": None, "expired": False, "cost": None, "upgrade_id": None,
-        "purchase_url": None, "renewable": False,
+        "days_left": None, "expired": False, "cost": None, "currency": "",
+        "period": None, "upgrade_id": None, "purchase_url": None,
+        "renewable": False, "options": options,
     }
-    idx = html.find("已购买升级资格")
-    block = html[idx:idx + 6000] if idx >= 0 else ""
-    if block:
-        nm = re.search(r'<label class="formRow-label">(.*?)</label>', block, re.S)
-        if nm:
-            d["name"] = _unescape_text(nm.group(1))
-        cm = re.search(r'<dfn[^>]*class="formRow-hint"[^>]*>(.*?)</dfn>', block, re.S)
-        if cm:
-            c = re.search(r'([\d,]+)\s*金粒', _unescape_text(cm.group(1)))
-            if c:
-                d["cost"] = _num(c.group(1))
-        tm = re.search(r'<time\b[^>]*data-timestamp="(\d+)"[^>]*>(.*?)</time>', block, re.S)
-        if not tm:
-            tm = re.search(r'过期：\s*<time\b[^>]*data-timestamp="(\d+)"[^>]*>(.*?)</time>', block, re.S)
-        if tm:
-            d["expires_ts"] = int(tm.group(1))
-            d["expires_text"] = _unescape_text(tm.group(2))
+    cur = _current_vip_option(options, {})
+    if cur is None and options:
+        buys = [o for o in options if o.get("purchase_url")]
+        cur = min(buys, key=lambda o: (o.get("cost") is None, o.get("cost") or 0)) if buys else options[0]
+    if cur:
+        d["name"] = cur.get("name") or ""
+        d["expires_ts"] = cur.get("expires_ts")
+        d["expires_text"] = cur.get("expires_text") or ""
+        d["cost"] = cur.get("cost")
+        d["currency"] = cur.get("currency") or ""
+        d["period"] = cur.get("period")
+        d["upgrade_id"] = cur.get("upgrade_id")
+        d["purchase_url"] = cur.get("purchase_url")
     if d["cost"] is None:
-        c = re.search(r'([\d,]+)\s*金粒\s*/\s*月', html)
-        if c:
-            d["cost"] = _num(c.group(1))
-    # 购买入口：a href 或 form action 两种模板都认
-    pm = re.search(r'(?:href|action)=["\'](/account/upgrades/(\d+)/purchase)["\']', html)
-    if pm:
-        d["purchase_url"] = pm.group(1)
-        d["upgrade_id"] = int(pm.group(2))
-    elif d["expires_ts"] is not None:
-        # 已购区块上方有时会带 upgrade id 的隐藏字段；读不到就留空，由配置兜底
-        im = re.search(r'name="upgrade_id"[^>]*value="(\d+)"', html)
-        if im:
-            d["upgrade_id"] = int(im.group(1))
+        d["cost"] = fallback_cost
+        d["currency"] = fallback_cur or ""
+        d["period"] = fallback_period
     if d["expires_ts"] is not None:
         d["expired"] = d["expires_ts"] <= now
         d["active"] = not d["expired"]
         d["days_left"] = max(0, int((d["expires_ts"] - now) // 86400))
+    if d["purchase_url"] is None and options:
+        # 当前套餐没有入口时，已到期/无当前套餐才用可购买套餐兜底；
+        # 有效期内绝不把其他档位的入口当成当前套餐的续费入口。
+        if d["expires_ts"] is None or d["expired"]:
+            buys = [o for o in options if o.get("purchase_url")]
+            if buys:
+                cand = None
+                for o in buys:
+                    if (d["name"] and o.get("name") == d["name"]) or \
+                            (d["upgrade_id"] is not None and o.get("upgrade_id") == d["upgrade_id"]):
+                        cand = o
+                        break
+                if cand is None:
+                    cand = min(buys, key=lambda o: (o.get("cost") is None, o.get("cost") or 0))
+                d["purchase_url"] = cand.get("purchase_url")
+                d["upgrade_id"] = cand.get("upgrade_id")
+                if cand.get("cost") is not None:
+                    d["cost"] = cand.get("cost")
+                    d["currency"] = cand.get("currency") or d.get("currency") or ""
+                    d["period"] = cand.get("period")
+    if d["purchase_url"] is None and gurl:
+        # 没有任何套餐块的老模板里页面唯一入口仍可当作续费入口
+        if not options and d["expires_ts"] is None:
+            d["purchase_url"] = gurl
+            if d["upgrade_id"] is None:
+                d["upgrade_id"] = gid
     d["renewable"] = bool(d["purchase_url"])
     return d
 
@@ -1673,19 +1945,22 @@ def vip_reminder(vip, cfg, now=None):
     return ""
 
 
-def do_vip_renew(client, cfg, force=False, dry_run=False):
-    """尝试续费一个月 VIP。返回 dict（attempted / renewed / skipped / reason / vip_before / vip_after）。
+def do_vip_renew(client, cfg, force=False, dry_run=False, option=None):
+    """尝试续费 VIP。返回 dict（attempted / renewed / skipped / reason / plan / cost / ...）。
 
-    说明：MineBBS 的兑换页在会员有效期内只显示「已购买升级资格」，没有续费
-    按钮；只有到期后页面才会出现购买入口。所以 auto_renew 在剩余天数进入阈值
-    时会先检查，看到入口才真正提交，没有入口就跳过并记原因，不会乱点。
+    套餐选择：option 参数（或配置 vip.preferred_plan）可以填套餐名或升级 ID；
+    不填时优先当前套餐，当前套餐有效但没有入口不会自动换别的档位；已到期或
+    没有当前套餐时选最便宜的可购买套餐。MineBBS 的兑换页在会员有效期内可能
+    只显示「已购买升级资格」而没有续费按钮，这时会跳过并写清原因，不乱点。
+
     force=True 只跳过「剩余天数阈值」判断，不绕过「页面必须有购买入口」。
     dry_run=True 只检查不提交。
     """
     vc = cfg.get("vip") or {}
     path = str(vc.get("upgrades_path") or "/account/upgrades")
     res = {"attempted": False, "renewed": False, "skipped": False, "reason": "",
-           "cost": None, "vip_before": None, "vip_after": None, "purchase_url": None}
+           "plan": None, "cost": None, "vip_before": None, "vip_after": None,
+           "purchase_url": None}
     status, html = client.get(path)
     if is_waf(status, html):
         raise WafBlocked()
@@ -1694,8 +1969,6 @@ def do_vip_renew(client, cfg, force=False, dry_run=False):
     vip = parse_vip(html)
     res["vip_before"] = vip
     res["vip_after"] = vip
-    cost = vip.get("cost") or vc.get("cost_gold", 1000) or 1000
-    res["cost"] = float(cost)
     days_before = float(vc.get("renew_days_before", 2) or 0)
     if vip.get("active") and vip.get("days_left") is not None \
             and vip["days_left"] > days_before and not force:
@@ -1703,14 +1976,41 @@ def do_vip_renew(client, cfg, force=False, dry_run=False):
         res["reason"] = "VIP 还有 %d 天到期，未到续费阈值（剩 %g 天以内才续）" % (
             vip["days_left"], days_before)
         return res
-    purchase = resolve_site_url(vip.get("purchase_url") or "")
+    pref = option if option not in (None, "") else vc.get("preferred_plan")
+    chosen = pick_vip_option(vip, preferred=pref, require_purchase=True)
+    if chosen:
+        plan_name = chosen.get("name") or vip.get("name") or "VIP"
+        cost = chosen.get("cost")
+        purchase_path = chosen.get("purchase_url") or ""
+    else:
+        plan_name = vip.get("name") or "VIP"
+        cost = vip.get("cost")
+        purchase_path = ""
+    if pref and chosen is None:
+        res["skipped"] = True
+        opts = vip.get("options") or []
+        matched = None
+        for o in opts:
+            if str(pref) in (str(o.get("name") or ""), str(o.get("upgrade_id") or "")):
+                matched = o
+                break
+        if matched is None:
+            res["reason"] = "没有找到可购买套餐「%s」" % pref
+        else:
+            res["reason"] = "选定的套餐「%s」在当前页面没有购买入口" % pref
+        return res
+    if cost is None:
+        cost = vc.get("cost_gold", 1000) or 1000
+    res["cost"] = float(cost)
+    res["plan"] = plan_name
+    purchase = resolve_site_url(purchase_path)
     if not purchase:
-        # 页面没有链接时，不猜地址直接提交；只有页面明确给出入口才继续
         res["skipped"] = True
         if vip.get("active"):
-            res["reason"] = "VIP 仍在有效期内，兑换页没有续费入口（到期后才会出现购买按钮）"
+            res["reason"] = "VIP 仍在有效期内，当前套餐没有续费入口（到期后才会出现购买按钮）"
         else:
-            res["reason"] = "兑换页没找到月度会员购买入口（可能已下架或改成别的升级 ID）"
+            res["reason"] = "兑换页没找到%s的购买入口（可能已下架或改成别的升级 ID）" % (
+                ("「%s」" % plan_name) if plan_name else "VIP")
         return res
     res["purchase_url"] = purchase
     if dry_run:
@@ -1754,7 +2054,6 @@ def do_vip_renew(client, cfg, force=False, dry_run=False):
         res["reason"] = "提交后有效期没有变化（可能金粒不足或站点限制了续费）"
     return res
 
-
 def maybe_auto_renew_vip(client, cfg, state=None, wallet=None, on_msg=None):
     """自动续费入口：配置开启 + 进入续费窗口 + 钱包够钱才会提交。
 
@@ -1785,20 +2084,37 @@ def maybe_auto_renew_vip(client, cfg, state=None, wallet=None, on_msg=None):
             if state is not None:
                 state["vip_auto_last_date"] = today
             return res
-        cost = float(vip.get("cost") or vc.get("cost_gold", 1000) or 1000)
+        pref = vc.get("preferred_plan")
+        chosen = pick_vip_option(vip, preferred=pref, require_purchase=True)
+        if vip.get("active") and chosen is None:
+            res["reason"] = "VIP 仍在有效期内，当前套餐没有续费入口（到期后再检查）"
+            if state is not None:
+                state["vip_auto_last_date"] = today
+            return res
+        if chosen is not None:
+            plan_name = chosen.get("name") or vip.get("name") or "VIP"
+            cost = chosen.get("cost")
+        else:
+            plan_name = vip.get("name") or "VIP"
+            cost = vip.get("cost")
+        if cost is None:
+            cost = vc.get("cost_gold", 1000) or 1000
+        cost = float(cost)
+        res["plan"] = plan_name
+        res["cost"] = cost
         if wallet is None:
             _, snap = fetch_home(client)
             wallet = snap.get("wallet")
         reserve = float(vc.get("min_gold_reserve", 100) or 0)
         if wallet is not None and float(wallet) < cost + reserve:
-            res["reason"] = "钱包 %.2f 金粒，不够续费 %.0f 且保留 %.0f" % (
-                float(wallet), cost, reserve)
+            res["reason"] = "钱包 %.2f 金粒，不够续费「%s」%.0f 且保留 %.0f" % (
+                float(wallet), plan_name, cost, reserve)
             if state is not None:
                 state["vip_auto_last_date"] = today
             if on_msg:
                 on_msg("自动续费跳过：" + res["reason"])
             return res
-        r = do_vip_renew(client, cfg, force=False)
+        r = do_vip_renew(client, cfg, force=False, option=(pref or None))
         res.update(r)
         if r.get("renewed"):
             res["skipped"] = False
@@ -2306,8 +2622,12 @@ def fetch_community(client, cfg):
 def parse_shop_items(html):
     """解析 /tool-shop/ 商品列表。
 
-    返回 [{id, title, price, currency, purchase_url, stock, sold}]。
-    页面用 <div class="itemList-item structItem ..."> 包每个商品。
+    返回 [{id, title, price, currency, purchase_url, stock, sold,
+           available, status}]。
+    页面每个商品是 <div class="itemList-item structItem ...">。标题要跳过
+    前面的头像链接（<a><img></a>），优先取 structItem-title 里带
+    data-tp-primary 的标题链接；售罄/下架商品没有购买价链接，用 label 里的
+    「已售罄」作为状态，available=False。
     """
     out = []
     starts = [m.start() for m in re.finditer(r'<div\b[^>]*class="itemList-item\b', html)]
@@ -2316,10 +2636,53 @@ def parse_shop_items(html):
         idm = re.search(r'href="/tool-shop/(\d+)/"', block)
         if not idm:
             continue
-        title_m = re.search(r'<a\b[^>]*href="/tool-shop/%s/"[^>]*>(.*?)</a>' % idm.group(1), block, re.S)
-        price_m = re.search(r'href="/tool-shop/%s/purchase"[^>]*>(.*?)</a>' % idm.group(1), block, re.S)
+        sid = idm.group(1)
+        # 标题区域优先；有些旧模板没有 structItem-title，就回退到整个商品块
+        tr = re.search(r'<div\b[^>]*class="[^"]*structItem-title[^"]*"[^>]*>(.*?)</div>', block, re.S)
+        title_region = tr.group(1) if tr else block
+        title = ""
+        # 第一优先：data-tp-primary="on" 的标题链接（属性顺序不确定，整段匹配）
+        for am in re.finditer(r'<a\b[^>]*href="/tool-shop/%s/"[^>]*>(.*?)</a>' % sid, title_region, re.S):
+            full = am.group(0)
+            tag = full[:full.find(">") + 1] if ">" in full else full
+            inner = am.group(1)
+            if "<img" in inner.lower():
+                continue
+            txt = _unescape_text(inner)
+            if not txt:
+                continue
+            if "data-tp-primary" in tag:
+                title = txt
+                break
+            if not title:
+                title = txt
+        # 再兜底：整个块里找任意标题链接（非图片）或 img alt
+        if not title:
+            for am in re.finditer(r'<a\b[^>]*href="/tool-shop/%s/"[^>]*>(.*?)</a>' % sid, block, re.S):
+                if "<img" in am.group(1).lower():
+                    continue
+                txt = _unescape_text(am.group(1))
+                if txt:
+                    title = txt
+                    break
+        if not title:
+            alt = re.search(r'<img\b[^>]*alt="([^"]+)"', title_region)
+            if alt:
+                title = _clean_attr(alt.group(1))
+        price_m = re.search(r'href="/tool-shop/%s/purchase"[^>]*>(.*?)</a>' % sid, block, re.S)
         price_txt = _unescape_text(price_m.group(1)) if price_m else ""
         pm = re.search(r'([\d,.]+)\s*(金粒|钻石|紫水晶)', price_txt)
+        status = ""
+        # 标题区的 label 也可能是价格（如「1 紫水晶」），只认售罄/下架类状态词
+        for sm in re.finditer(r'<span\b[^>]*class="[^"]*label[^"]*"[^>]*>(.*?)</span>',
+                              title_region or block, re.S):
+            st_txt = _unescape_text(sm.group(1)).strip()
+            if any(k in st_txt for k in ("售罄", "下架", "停售", "暂停", "不可")):
+                status = st_txt
+                break
+        available = bool(pm)
+        if not available and not status:
+            status = "暂不可购买"
         stock = sold = ""
         sm = re.search(r"<dt>\s*库存\s*</dt>\s*<dd>\s*(.*?)\s*</dd>", block, re.S)
         if sm:
@@ -2328,15 +2691,15 @@ def parse_shop_items(html):
         if dm:
             sold = _unescape_text(dm.group(1))
         out.append({
-            "id": int(idm.group(1)),
-            "title": _unescape_text(title_m.group(1)) if title_m else ("商品 %s" % idm.group(1)),
+            "id": int(sid),
+            "title": title or ("商品 %s" % sid),
             "price": _num(pm.group(1)) if pm else None,
             "currency": pm.group(2) if pm else "",
-            "purchase_url": "/tool-shop/%s/purchase" % idm.group(1),
+            "purchase_url": "/tool-shop/%s/purchase" % sid,
             "stock": stock, "sold": sold,
+            "available": available, "status": status,
         })
     return out
-
 
 def parse_inventory(html):
     """解析 /tool-shop/inventory/ 背包页：返回 [{title, count}]（读不到返回 []）。
@@ -2371,15 +2734,31 @@ def do_buy_item(client, cfg, item_id, confirm=False):
         raise RuntimeError("商品页返回 HTTP %s" % status)
     tm = re.search(r'<meta property="og:title" content="([^"]+)"', html)
     res["item"] = _clean_attr(tm.group(1)) if tm else ("商品 %s" % sid)
-    pm = re.search(r'class="[^"]*\bbutton--purchase[^"]*"[^>]*>.*?</i>\s*(.*?)</a>', html, re.S)
+    # 详情页价格在「价格信息」的 pairs--price 行（如「1 紫水晶」）；
+    # 旧模板把价格放在购买按钮文字里，作为兜底。
+    ptxt = ""
+    pm = re.search(r'<dl\b[^>]*class="[^"]*pairs--price[^"]*"[^>]*>.*?'
+                   r'<dt>\s*价格\s*</dt>\s*<dd[^>]*>(.*?)</dd>', html, re.S)
     if pm:
         ptxt = _unescape_text(pm.group(1))
-        p = re.search(r'([\d,.]+)\s*(金粒|钻石|紫水晶)', ptxt)
-        if p:
-            res["price"] = _num(p.group(1))
-            res["currency"] = p.group(2)
+    if not ptxt:
+        pm2 = re.search(r'class="[^"]*\bbutton--purchase[^"]*"[^>]*>.*?</i>\s*(.*?)</a>', html, re.S)
+        if pm2:
+            ptxt = _unescape_text(pm2.group(1))
+    p = re.search(r'([\d,.]+)\s*(金粒|钻石|紫水晶)', ptxt) if ptxt else None
+    if p:
+        res["price"] = _num(p.group(1))
+        res["currency"] = p.group(2)
+    on_sale = bool(re.search(r'href="/tool-shop/%s/purchase"' % sid, html))
+    res["available"] = on_sale
     if not confirm:
-        res["message"] = "未确认，没有提交购买"
+        if not on_sale:
+            res["message"] = "未确认，没有提交购买（该商品当前已售罄或已下架）"
+        else:
+            res["message"] = "未确认，没有提交购买"
+        return res
+    if not on_sale:
+        res["message"] = "商品已售罄或已下架，没有提交购买"
         return res
     status, ph = client.get(purchase_path)
     if is_waf(status, ph):
@@ -3597,8 +3976,56 @@ def onoff(b):
 # 键盘输入
 # ---------------------------------------------------------------------------
 
+_WIN_SCAN_KEYS = {
+    "H": "up", "P": "down", "K": "left", "M": "right",
+    "G": "home", "O": "end", "I": "pgup", "Q": "pgdn",
+}
+
+
+def _map_windows_scan_key(ch):
+    """映射 Windows msvcrt 方向键第二字节（\x00/\xe0 之后那个字符）。"""
+    return _WIN_SCAN_KEYS.get(str(ch or ""), "")
+
+
+def _map_csi_key(params, final):
+    """把 CSI / SS3 转义序列的（参数, 结束字符）映射成按键名。"""
+    params = str(params or "")
+    final = str(final or "")
+    if final == "A":
+        return "up"
+    if final == "B":
+        return "down"
+    if final == "C":
+        return "right"
+    if final == "D":
+        return "left"
+    if final in ("H", "h"):
+        return "home"
+    if final in ("F", "f"):
+        return "end"
+    if final == "~":
+        first = params.split(";")[0]
+        return {
+            "1": "home", "7": "home", "4": "end", "8": "end",
+            "2": "insert", "3": "delete", "5": "pgup", "6": "pgdn",
+        }.get(first, "")
+    if final == "Z":
+        return "backtab"
+    return ""
+
+
 def read_key(timeout=None):
-    """读一个键：up / down / enter / esc / 其他字符。timeout 秒没按返回 None。"""
+    """读一个键：up/down/left/right/home/end/pgup/pgdn/insert/delete/enter/esc/字符。
+
+    支持：
+    - 标准 CSI 方向键：ESC [ A/B/C/D，以及带修饰参数（ESC [ 1;5 C/D）
+    - 应用模式 SS3 方向键：ESC O A/B/C/D/H/F（Termux / 部分终端会发）
+    - Home/End/PageUp/PageDown 的常见 CSI 序列（ESC [ H/F/1~/4~/5~/6~）
+    - UTF-8 输入字符（按完整多字节读，不会把半个汉字留下）
+    ESC 后等待 0.25 秒再判定为单独的 Esc，避免手机远程终端稍慢时把方向键
+    误判成 Esc；未知转义序列会一次读完，不会把残留字节留给下一个菜单。
+    timeout 秒没按返回 None。
+    """
     if os.name == "nt":
         import msvcrt
         t0 = time.time()
@@ -3607,7 +4034,7 @@ def read_key(timeout=None):
                 ch = msvcrt.getwch()
                 if ch in ("\x00", "\xe0"):
                     ch2 = msvcrt.getwch()
-                    return {"H": "up", "P": "down"}.get(ch2, "")
+                    return _map_windows_scan_key(ch2)
                 if ch in ("\r", "\n"):
                     return "enter"
                 if ch == "\x1b":
@@ -3617,48 +4044,91 @@ def read_key(timeout=None):
                 return ch.lower()
             if timeout is not None and time.time() - t0 > timeout:
                 return None
-            time.sleep(0.05)
+            time.sleep(0.02)
 
     import termios
     import tty
 
     fd = sys.stdin.fileno()
     old = termios.tcgetattr(fd)
+    seq_wait = 0.25
 
-    def _rd1():
-        """从 stdin 读 1 个字节并按 UTF-8 解码（转义序列逐字节读）。"""
-        return os.read(fd, 1).decode("utf-8", "ignore")
+    def _rd(seconds):
+        """在 seconds 秒内读 1 个字节；超时返回 None，EOF 返回 b""。"""
+        try:
+            r, _, _ = select.select([fd], [], [], seconds)
+        except (OSError, ValueError):
+            return None
+        if not r:
+            return None
+        try:
+            return os.read(fd, 1)
+        except OSError:
+            return b""
 
     try:
-        tty.setraw(fd)
+        # 用 TCSADRAIN 而不是默认的 TCSAFLUSH：不丢弃用户在上一次 read_key 返回后、
+        # 下一次调用前已经按下的按键（连按方向键时非常重要）。
+        tty.setraw(fd, when=termios.TCSADRAIN)
         if timeout is not None:
-            r, _, _ = select.select([fd], [], [], timeout)
-            if not r:
+            first = _rd(timeout)
+            if first is None:
                 return None
-        ch = _rd1()
-        if ch == "":
+        else:
+            first = None
+            while first is None:
+                first = _rd(1.0)
+        if first == b"":
             # 管道 / 终端被关掉时 EOF：当成 esc，让各菜单安全退出当前页
             return "esc"
-        if ch == "\x1b":
-            r, _, _ = select.select([fd], [], [], 0.05)
-            if r:
-                seq = _rd1()
-                if seq == "[":
-                    r2, _, _ = select.select([fd], [], [], 0.05)
-                    if r2:
-                        ch2 = _rd1()
-                        return {"A": "up", "B": "down", "C": "right", "D": "left"}.get(ch2, "")
-                if seq == "O":
-                    r2, _, _ = select.select([fd], [], [], 0.05)
-                    if r2:
-                        ch2 = _rd1()
-                        return {"A": "up", "B": "down"}.get(ch2, "")
+        if first == b"\x1b":
+            second = _rd(seq_wait)
+            if second in (None, b""):
+                return "esc"
+            if second == b"[":
+                params = b""
+                while len(params) <= 32:
+                    c = _rd(seq_wait)
+                    if c in (None, b""):
+                        return ""
+                    code = c[0] if isinstance(c, bytes) else ord(c)
+                    if 0x40 <= code <= 0x7e:
+                        return _map_csi_key(params.decode("ascii", "ignore"),
+                                            chr(code))
+                    params += c if isinstance(c, bytes) else c.encode("ascii", "ignore")
+                return ""
+            if second == b"O":
+                c = _rd(seq_wait)
+                if c in (None, b""):
+                    return ""
+                final = c.decode("ascii", "ignore")
+                return _map_csi_key("", final if final in "ABCDHFabcdhf" else "")
+            # Alt+字符或未知 ESC 组合：消费掉后续字节后按 Esc 处理
             return "esc"
-        if ch in ("\r", "\n"):
+        if first in (b"\r", b"\n"):
             return "enter"
-        if ch == "\x03":
+        if first == b"\t":
+            return "tab"
+        if first == b"\x03":
             raise KeyboardInterrupt
-        return ch.lower()
+        # UTF-8 多字节字符：把后续字节读完再解码，避免残留半个字符
+        code0 = first[0]
+        need = 0
+        if 0xc0 <= code0 < 0xe0:
+            need = 1
+        elif 0xe0 <= code0 < 0xf0:
+            need = 2
+        elif 0xf0 <= code0 < 0xf8:
+            need = 3
+        if need:
+            buf = bytearray(first)
+            for _ in range(need):
+                nxt = _rd(0.05)
+                if not nxt:
+                    return ""
+                buf.extend(nxt)
+            return bytes(buf).decode("utf-8", "ignore").lower()
+        return first.decode("utf-8", "ignore").lower()
     finally:
         termios.tcsetattr(fd, termios.TCSADRAIN, old)
 
@@ -4612,7 +5082,7 @@ class App:
             "tab": "overview", "loaded": set(), "err": "", "note": "",
             "tx": [], "rows": [], "ledger": None, "export_path": "",
             "rank": None, "rank_key": rank_keys[0], "shop": None, "inventory": None,
-            "last_fetch": 0.0, "comm": None,
+            "last_fetch": 0.0, "comm": None, "vip_plan": "",
         }
 
         # ---- 各分页的数据加载（不发动画，safe_load 负责包 try / spin） ----
@@ -4954,6 +5424,17 @@ class App:
             vc = self.cfg.get("vip") or {}
             if not v:
                 return [("VIP 会员", [dim("还没读取到 VIP 状态，按 r 重试")])]
+            opts = v.get("options") or []
+            pref = meta.get("vip_plan") or vc.get("preferred_plan")
+            sel = pick_vip_option(v, preferred=pref) if opts else None
+            if sel is None:
+                # 旧数据/夹具没有 options 时，用顶部字段拼一个展示用套餐
+                sel = {"name": v.get("name") or "", "cost": v.get("cost"),
+                       "currency": v.get("currency") or "金粒",
+                       "period": v.get("period"), "upgrade_id": v.get("upgrade_id"),
+                       "purchase_url": v.get("purchase_url"),
+                       "expires_ts": v.get("expires_ts")}
+            cur_opt = _current_vip_option(opts, v) if opts else None
             lines = []
             if v.get("active"):
                 lines.append(kv("状态", "● 有效中", GREEN))
@@ -4962,14 +5443,21 @@ class App:
             else:
                 lines.append(kv("状态", "○ 未开通 / 页面没有记录", DIMC))
             if v.get("name"):
-                lines.append(kv("套餐", v["name"] + (" · 升级 ID %s" % v["upgrade_id"] if v.get("upgrade_id") else ""), MINT))
+                lines.append(kv("当前套餐", v["name"] + (" · 升级 ID %s" % v["upgrade_id"] if v.get("upgrade_id") else ""), MINT))
             if v.get("expires_text"):
                 lines.append(kv("到期", v["expires_text"], GOLD))
             if v.get("days_left") is not None:
                 dl = v["days_left"] if v.get("active") else 0
                 lines.append(kv("剩余", "%d 天" % dl, GREEN if dl > 1 else AMBER))
-            cost = v.get("cost") or vc.get("cost_gold", 1000)
-            lines.append(kv("续费价", "%s 金粒 / 月" % fmt_money(float(cost)), GOLD))
+            cost = sel.get("cost")
+            if cost is None:
+                cost = v.get("cost") or vc.get("cost_gold", 1000)
+            if sel.get("period"):
+                price_label = _vip_option_price_text(sel)
+            else:
+                price_label = "%s %s / 月" % (fmt_money(float(cost)), sel.get("currency") or "金粒")
+            label = "续费价" if len(opts) <= 1 else "所选套餐价"
+            lines.append(kv(label, price_label, GOLD))
             auto_on = bool(vc.get("auto_renew", False))
             lines.append(kv("自动续费", "● 已开启" if auto_on else "○ 已关闭（默认）", GREEN if auto_on else DIMC))
             lines.append(kv("续费窗口", "剩 ≤ %s 天；续后保留 ≥ %s 金粒" % (
@@ -4979,19 +5467,44 @@ class App:
                 lines.append(fg(cut("提醒 " + rem), AMBER))
             wallet = (self.snap or {}).get("wallet")
             if isinstance(wallet, (int, float)):
+                reserve = float(vc.get("min_gold_reserve", 100) or 0)
                 lines.append(kv("钱包", "%s 金粒%s" % (
                     fmt_money(wallet),
-                    "（够续费）" if wallet >= float(cost) + float(vc.get("min_gold_reserve", 100) or 0)
+                    "（够续费）" if wallet >= float(cost) + reserve
                     else "（不够：续费需 %s + 保留 %s）" % (
-                        fmt_money(float(cost)), fmt_money(float(vc.get("min_gold_reserve", 100) or 0)))),
-                    GREEN if wallet >= float(cost) else GOLD))
-            if v.get("purchase_url"):
-                lines.append(kv("入口", v["purchase_url"], MINT))
+                        fmt_money(float(cost)), fmt_money(reserve))),
+                    GREEN if wallet >= float(cost) + reserve else GOLD))
+            entry = sel.get("purchase_url") or v.get("purchase_url")
+            if entry and (len(opts) <= 1 or sel.get("purchase_url")):
+                lines.append(kv("入口", entry, MINT))
             secs = [("VIP 会员", lines)]
+            # 多套餐时把页面里的所有档位都列出来，可用 ↑↓ 切换；单套餐不重复占屏
+            if len(opts) > 1:
+                olines = []
+                for o in opts[:8]:
+                    is_sel = (sel is not None and o is sel) or (
+                        sel is not None and o.get("name") == sel.get("name")
+                        and o.get("upgrade_id") == sel.get("upgrade_id"))
+                    mark = "●" if is_sel else "○"
+                    tags = []
+                    if cur_opt is not None and o is cur_opt:
+                        tags.append("当前")
+                    if o.get("purchase_url"):
+                        tags.append("可购")
+                    elif o.get("expires_ts") is not None and o.get("purchased"):
+                        tags.append("有效期内无入口")
+                    name = o.get("name") or "未命名套餐"
+                    txt = "%s %s · %s" % (mark, name, _vip_option_price_text(o))
+                    if tags:
+                        txt += " · " + " / ".join(tags)
+                    olines.append(fg(cut(txt), GOLD if is_sel else MINT))
+                if not olines:
+                    olines = [dim("（页面没有解析出套餐）")]
+                secs.append(("可选套餐（%d 个 · ↑↓ 切换）" % len(opts), olines))
             note = [
                 "开启自动续费后，面板启动和每日流程开头会检查一次。",
-                "有效期内兑换页没有续费按钮时只记录原因，不会乱提交；",
-                "到期当天页面给出购买入口，才会花金粒续一个月。",
+                "有效期内当前套餐没有续费按钮时只记录原因，不会乱提交；",
+                "页面给出购买入口才会花金粒续费；多套餐时按所选套餐续费。",
                 "站点每日 VIP 登录奖励在访问首页时自动到账，不需要额外操作。",
             ]
             secs.append(("说明", [dim(cut(x)) for x in note]))
@@ -5085,17 +5598,22 @@ class App:
                 secs.append(("背包", [dim("（空背包，或页面没解析出条目）")]))
             gl = []
             for it in goods[:10]:
-                price = fmt_money(it.get("price")) if it.get("price") is not None else "—"
-                right = "%s %s" % (price, it.get("currency") or "")
+                available = it.get("available", True) is not False and it.get("price") is not None
+                if available:
+                    right = "%s %s" % (fmt_money(it.get("price")), it.get("currency") or "")
+                else:
+                    right = it.get("status") or "暂不可购买"
                 extra = ""
                 if it.get("stock"):
                     extra = " 库存" + str(it["stock"])
-                txt = line2("#%d %s%s" % (it["id"], it.get("title") or "", extra), right, MINT, GOLD)
+                title = it.get("title") or ("商品 %d" % int(it.get("id") or 0))
+                txt = line2("#%d %s%s" % (it["id"], title, extra), right,
+                            MINT if available else DIMC, GOLD if available else DIMC)
                 gl.append(txt)
             if not gl:
                 gl = [dim("（没解析到在售商品）")]
             secs.append(("在售商品（前 10 个）", gl))
-            secs.append(("提示", [dim(cut("b 买商品会真实花金粒/紫水晶/钻石，提交前会再确认一次。")),
+            secs.append(("提示", [dim(cut("b 买商品会花货币并二次确认；售罄/下架不能买。")),
                                 dim(cut("常买：17 金粒顶贴卡 100 金粒；9 蓝高亮卡 500 金粒。")),
                                 dim(cut("自动顶贴/高亮在偏好设置里另有开关，默认关闭。"))]))
             return secs
@@ -5104,10 +5622,16 @@ class App:
                     "community": sections_community, "rank": sections_rank, "shop": sections_shop}
 
         def hint_for(tab):
+            vip_opts = (getattr(self, "vip", None) or {}).get("options") or []
+            vip_full = "←→/1-6 切页 · v 自动续费 · n 立即续费 · r 刷新 · q 返回"
+            vip_short = "←→ 切页 · v 自动续费 · n 续费 · q 返回"
+            if len(vip_opts) > 1:
+                vip_full = "←→/1-6 切页 · ↑↓ 换套餐 · v 自动续费 · n 续费 · r 刷新 · q 返回"
+                vip_short = "←→ 切页 · ↑↓ 换套餐 · v 续费开关 · n 续费 · q 返回"
             full = {
                 "overview": "←→/1-6 切页 · d 存钱 · w 取款 · r 刷新 · q 返回",
                 "ledger": "←→/1-6 切页 · c 导出 CSV · r 重算 · q 返回",
-                "vip": "←→/1-6 切页 · v 自动续费 · n 立即续费 · r 刷新 · q 返回",
+                "vip": vip_full,
                 "community": "←→/1-6 切页 · r 刷新 · q 返回",
                 "rank": "←→/1-6 切页 · ↑↓ 换榜 · r 刷新 · q 返回",
                 "shop": "←→/1-6 切页 · b 买商品 · r 刷新 · q 返回",
@@ -5115,7 +5639,7 @@ class App:
             short = {
                 "overview": "←→ 切页 · d 存钱 · w 取款 · r 刷新 · q 返回",
                 "ledger": "←→ 切页 · c 导出 · r 刷新 · q 返回",
-                "vip": "←→ 切页 · v 自动续费 · n 续费 · q 返回",
+                "vip": vip_short,
                 "community": "←→ 切页 · r 刷新 · q 返回",
                 "rank": "←→ 切页 · ↑↓ 换榜 · r 刷新 · q 返回",
                 "shop": "←→ 切页 · b 买商品 · r 刷新 · q 返回",
@@ -5228,8 +5752,17 @@ class App:
                 key = "up"
             elif key == "j":
                 key = "down"
-            if key in ("left", "right"):
-                if not switch_to(1 if key == "right" else -1):
+            if key in ("left", "right", "h", "l", "tab", "backtab",
+                       "pgup", "pgdn", "home", "end"):
+                if key in ("left", "h", "backtab", "pgup"):
+                    target = cur_idx - 1
+                elif key in ("right", "l", "tab", "pgdn"):
+                    target = cur_idx + 1
+                elif key == "home":
+                    target = 0
+                else:
+                    target = len(TABS) - 1
+                if not switch_to(target):
                     return
                 continue
             if len(str(key)) == 1 and str(key) in "123456":
@@ -5313,16 +5846,45 @@ class App:
                 except Exception as e:  # noqa
                     meta["note"] = "导出失败：" + str(e)[:50]
                 continue
+            if cur == "vip" and key in ("up", "down"):
+                opts = (getattr(self, "vip", None) or {}).get("options") or []
+                if len(opts) <= 1:
+                    continue
+                cur_sel = pick_vip_option(
+                    self.vip, preferred=meta.get("vip_plan") or (self.cfg.get("vip") or {}).get("preferred_plan"))
+                idx = opts.index(cur_sel) if cur_sel in opts else 0
+                idx = (idx + (1 if key == "down" else -1)) % len(opts)
+                chosen = opts[idx]
+                plan_key = chosen.get("name") or (
+                    str(chosen.get("upgrade_id")) if chosen.get("upgrade_id") is not None else "")
+                if not plan_key:
+                    continue
+                meta["vip_plan"] = plan_key
+                vc = self.cfg.setdefault("vip", {})
+                vc["preferred_plan"] = plan_key
+                title = chosen.get("name") or ("升级 ID %s" % chosen.get("upgrade_id"))
+                try:
+                    save_config(self.cfg)
+                    meta["note"] = "已选套餐：%s（%s）" % (title, _vip_option_price_text(chosen))
+                except Exception as e:  # noqa
+                    meta["note"] = "已选套餐：%s（配置没保存：%s）" % (title, str(e)[:30])
+                continue
             if cur == "vip" and key == "v":
                 vc = self.cfg.setdefault("vip", {})
+                viph = getattr(self, "vip", None) or {}
+                sel = pick_vip_option(
+                    viph, preferred=meta.get("vip_plan") or vc.get("preferred_plan")) if viph else None
+                plan_name = (sel or {}).get("name") or viph.get("name") or "VIP"
+                cost = (sel or {}).get("cost")
+                if cost is None:
+                    cost = viph.get("cost") or vc.get("cost_gold", 1000)
                 on = bool(vc.get("auto_renew", False))
                 if not on:
-                    cost = (self.vip or {}).get("cost") or vc.get("cost_gold", 1000)
                     reserve = vc.get("min_gold_reserve", 100)
                     days = vc.get("renew_days_before", 2)
                     msg = ("开启后：面板启动和每日流程开头检查一次，VIP 剩余 ≤ %s 天且页面有购买入口时，"
-                           "自动花约 %s 金粒续一个月，钱包至少保留 %s 金粒。确定开启？" % (
-                               days, fmt_money(float(cost)), fmt_money(float(reserve))))
+                           "自动花约 %s 金粒续「%s」，钱包至少保留 %s 金粒。确定开启？" % (
+                               days, fmt_money(float(cost)), plan_name, fmt_money(float(reserve))))
                     if not ask_yn(msg, False):
                         continue
                     vc["auto_renew"] = True
@@ -5339,17 +5901,25 @@ class App:
             if cur == "vip" and key == "n":
                 v = getattr(self, "vip", None) or {}
                 vc = self.cfg.get("vip") or {}
-                cost = float(v.get("cost") or vc.get("cost_gold", 1000) or 1000)
+                pref = meta.get("vip_plan") or vc.get("preferred_plan")
+                sel = pick_vip_option(v, preferred=pref) if v else None
+                plan_name = (sel or {}).get("name") or v.get("name") or "VIP"
+                cost = (sel or {}).get("cost")
+                if cost is None:
+                    cost = v.get("cost") or vc.get("cost_gold", 1000) or 1000
+                cost = float(cost)
                 reserve = float(vc.get("min_gold_reserve", 100) or 0)
                 wallet = (self.snap or {}).get("wallet")
                 if isinstance(wallet, (int, float)) and wallet < cost + reserve:
-                    meta["note"] = "钱包 %s 金粒不够：续费要 %s，且保留 %s" % (
-                        fmt_money(wallet), fmt_money(cost), fmt_money(reserve))
+                    meta["note"] = "钱包 %s 金粒不够：续费「%s」要 %s，且保留 %s" % (
+                        fmt_money(wallet), plan_name, fmt_money(cost), fmt_money(reserve))
                     continue
-                if not ask_yn("现在尝试续费 VIP（约 %s 金粒）？页面没有购买入口时会跳过" % fmt_money(cost), False):
+                if not ask_yn("现在尝试续费「%s」（约 %s 金粒）？页面没有购买入口时会跳过" % (
+                        plan_name, fmt_money(cost)), False):
                     continue
                 try:
-                    vr = spin("检查 / 提交 VIP 续费 …", lambda: do_vip_renew(self.client, self.cfg, force=True))
+                    vr = spin("检查 / 提交 VIP 续费 …", lambda: do_vip_renew(
+                        self.client, self.cfg, force=True, option=(pref or None)))
                     meta["note"] = ("续费成功：" if vr.get("renewed") else "没续成：") + str(vr.get("reason") or "")
                     if vr.get("renewed"):
                         self._reload_after_vip()
@@ -5379,8 +5949,15 @@ class App:
                     continue
                 sid = int(raw)
                 item = next((x for x in (meta.get("shop") or []) if x.get("id") == sid), None)
-                desc = ("%s，价格约 %s %s" % (item["title"], fmt_money(item.get("price")),
-                                             item.get("currency") or "") if item else "商品 #%d" % sid)
+                if item is None:
+                    meta["note"] = "没有编号为 %d 的商品（按 r 刷新列表）" % sid
+                    continue
+                if item.get("available", True) is False or item.get("price") is None:
+                    meta["note"] = "%s 当前%s，不能购买" % (
+                        item.get("title") or ("商品 #%d" % sid), item.get("status") or "不可购买")
+                    continue
+                desc = "%s，价格约 %s %s" % (
+                    item["title"], fmt_money(item.get("price")), item.get("currency") or "")
                 if not ask_yn("确认花货币购买 %s？买错不退" % desc, False):
                     continue
                 try:
@@ -6764,7 +7341,7 @@ def cmd_rank(args):
 
 
 def cmd_vip(args):
-    """`vip [--auto on|off] [--renew [--force] [--dry-run] --yes]`：VIP 状态与续费。"""
+    """`vip [--auto on|off] [--plan 套餐|升级ID] [--renew [--force] [--dry-run] --yes]`：VIP 状态与续费。"""
     cfg = load_config()
     vc = cfg.setdefault("vip", {})
     if args.auto:
@@ -6792,8 +7369,25 @@ def cmd_vip(args):
         if vip.get("expires_text"):
             days = vip.get("days_left")
             say("  到期：%s%s" % (vip["expires_text"], ("（剩 %d 天）" % days) if days is not None else ""))
-        if vip.get("cost") is not None:
-            say("  续费价：%s 金粒/月" % fmt_money(vip["cost"]))
+        opts = vip.get("options") or []
+        pref = getattr(args, "plan", None) or vc.get("preferred_plan")
+        sel = pick_vip_option(vip, preferred=pref) if opts else None
+        if len(opts) > 1:
+            say("  可选套餐（%d 个）：" % len(opts))
+            for o in opts:
+                mark = "●" if sel is not None and o.get("name") == sel.get("name") \
+                    and o.get("upgrade_id") == sel.get("upgrade_id") else "○"
+                tags = []
+                if o.get("purchased") or o.get("expires_ts") is not None:
+                    tags.append("当前")
+                tags.append("可购" if o.get("purchase_url") else "无购买入口")
+                say("    %s %s · %s · %s" % (
+                    mark, o.get("name") or "未命名套餐", _vip_option_price_text(o), " / ".join(tags)))
+        elif vip.get("cost") is not None:
+            sel_price = _vip_option_price_text(sel) if sel else ""
+            if not sel_price:
+                sel_price = "%s 金粒/月" % fmt_money(vip["cost"])
+            say("  续费价：" + sel_price)
         say("  页面有续费入口：" + ("是" if vip.get("renewable") else "否（到期后才出现）"))
         say("  自动续费：" + ("开启" if vc.get("auto_renew", False) else "关闭"))
         if rem:
@@ -6802,7 +7396,9 @@ def cmd_vip(args):
             if not args.yes and not args.dry_run:
                 say("续费会花金粒；确认请加 --yes（或先用 --dry-run 检查）")
                 return 1
-            r = spin("尝试续费 VIP …", lambda: do_vip_renew(client, cfg, force=args.force, dry_run=args.dry_run))
+            r = spin("尝试续费 VIP …", lambda: do_vip_renew(
+                client, cfg, force=args.force, dry_run=args.dry_run,
+                option=(getattr(args, "plan", None) or None)))
             client.sync_cookies()
             if args.json:
                 say(json.dumps(r, ensure_ascii=False, indent=2))
@@ -6844,7 +7440,8 @@ def cmd_shop(args):
                     return 0
                 say("工具商店（%d 件）：" % len(items))
                 for it in items:
-                    price = ("%g %s" % (it["price"], it["currency"])) if it.get("price") is not None else "价格未知"
+                    price = ("%g %s" % (it["price"], it["currency"])) if it.get("price") is not None \
+                        else (it.get("status") or "暂不可购买")
                     extra = []
                     if it.get("stock"):
                         extra.append("库存 " + it["stock"])
@@ -7776,6 +8373,7 @@ def main():
 
     p_vp = sub.add_parser("vip", help="VIP 状态、自动续费开关、手动续费")
     p_vp.add_argument("--auto", choices=["on", "off"], default=None, help="开启/关闭自动续费并保存")
+    p_vp.add_argument("--plan", default=None, help="续费指定套餐（套餐名或升级 ID；默认当前/最便宜可用套餐）")
     p_vp.add_argument("--renew", action="store_true", help="立刻尝试续费（要 --yes 或 --dry-run）")
     p_vp.add_argument("--force", action="store_true", help="忽略剩余天数阈值（仍需页面有购买入口）")
     p_vp.add_argument("--dry-run", action="store_true", help="只检查购买入口，不提交")

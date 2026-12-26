@@ -598,7 +598,7 @@
       "properties": {
         "auto_renew": {
           "type": "boolean",
-          "description": "是否到期前自动花金粒续月度会员（默认关；开启后在启动和每日流程开头检查）",
+          "description": "是否到期前自动花金粒续费当前 / 所选套餐（默认关；开启后在启动和每日流程开头检查）",
           "default": false
         },
         "renew_days_before": {
@@ -608,12 +608,17 @@
         },
         "upgrade_id": {
           "type": "integer",
-          "description": "月度会员的升级 ID（续费地址 /account/upgrades/<id>/purchase）",
+          "description": "兼容旧配置的升级 ID（页面能解析出套餐时按套餐名 / ID 选择）",
           "default": 1
+        },
+        "preferred_plan": {
+          "type": "string",
+          "description": "续费优先套餐（填套餐名或升级 ID；留空自动选当前套餐或最便宜可购套餐）",
+          "default": ""
         },
         "cost_gold": {
           "type": "integer",
-          "description": "续一个月要花多少金粒（用于余额判断和提示）",
+          "description": "兜底续费价（页面读不到套餐价时用于余额判断和提示）",
           "default": 1000
         },
         "min_gold_reserve": {

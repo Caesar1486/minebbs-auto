@@ -37,20 +37,20 @@ A Cookie is the login token your browser stores after signing in to minebbs.com.
 - **首次启动向导**：未配置 Cookie 时自动进入，说明获取方式并当场验证，再逐项询问常用偏好后保存。
 - **环境自检**：`doctor` 检查 Python 版本、终端、平台、HTTP 后端、目录与 Cookie 状态。
 - **交互面板**：主菜单状态卡显示钱包、银行、总资产、日息、签到、在线时长、VIP、社区未读与守护状态。空闲时按 `ui.live_refresh_seconds` 拉取最新数据并整帧重绘，按键立即响应；终端低于 38 行或完整帧超高时自动切换为单张「今日状态」紧凑卡，20 行左右仍显示完整菜单。整帧一次写出并清空回滚缓冲。主菜单支持 `1-9` 数字键直达，`↑` `↓` 或 `j` `k` 移动。
-- **账户中心（6 分页看板）**：`[04]` 进入，`←` `→` / `h` `l` / `Tab` 切页，`r` 刷新，`q` 返回。
+- **账户中心（6 分页看板）**：`[04]` 进入，`←` `→` / `h` `l` / `Tab` / `PgUp` `PgDn` / `Home` `End` 或 `1-6` 切页，`r` 刷新，`q` 返回。方向键兼容 CSI、SS3 与带参数序列，手机远程终端慢速发包也能识别。
   - **总览**：钱包、银行、日息、签到、在线、VIP、社区与守护状态集中展示；
   - **账本**：按事件汇总金粒流水与资源销售收入，`c` 导出 CSV 到 `exports/`；
-  - **VIP**：显示会员状态、到期倒计时与自动续费状态，`v` 切换自动续费（需确认）；
+  - **VIP**：显示会员状态、到期倒计时、自动续费状态与页面里的全部套餐；多套餐时 `↑` `↓` 切换并保存偏好，`v` 切换自动续费（需确认），`n` 按所选套餐尝试续费；
   - **社区**：未读提醒、最近私信与我的资源概要；
   - **排行**：按金粒、发帖、资源等维度查看榜单，`↑` `↓` 切换；
-  - **商店**：工具商店商品与背包，`b` 购买当前选中商品（需确认并检查余额保留线）；`d` 在任意分页快捷存银行。
-- **VIP 与自动续费**：读取 `/account/upgrades` 的会员状态与到期时间。开启 `vip.auto_renew` 后，在面板启动、一键执行和每日流程开头检查续费窗口（默认到期前 2 天）；余额满足保留线时自动续费并刷新状态。同一天只自动续一次，WAF 或异常不写入当天完成标记。
+  - **商店**：工具商店商品名称、库存、价格与售罄状态，`b` 购买可售商品（需确认并检查余额保留线；售罄/下架/不存在的商品直接拦截）；`d` 在任意分页快捷存银行。
+- **VIP 与自动续费**：读取 `/account/upgrades` 的会员状态、到期时间与页面上的所有套餐（名称、价格、币种、周期、升级 ID、购买入口；不假定只有月卡）。开启 `vip.auto_renew` 后，在面板启动、一键执行和每日流程开头检查续费窗口（默认到期前 2 天）；余额满足保留线时按所选套餐续费并刷新状态。`vip.preferred_plan` 可填套餐名或升级 ID；留空优先当前套餐，当前套餐有效但页面没有续费入口时不会自动换购其他档位，已到期或没有当前套餐时选最便宜的可购套餐。同一天只自动续一次，WAF 或异常不写入当天完成标记。
 - **积分账本与资源销售统计**：翻阅 `/credits/transactions/` 多页流水，按签到、红包、资源出售、银行存取、转账等事件汇总，统计资源销售收入与占比；`ledger --csv` 导出明细。
 - **社区互动与提醒**：抓取 `/account/alerts` 未读提醒、最近私信、我的资源列表；`rank` 支持多维度榜单；`report` 生成最近 N 天周报，`--offline` 仅使用本地流水。
-- **工具商店与自动顶贴 / 高亮**：解析 `/tool-shop/` 商品列表、背包与购买表单；`shop buy <id>` 手动购买。开启 `shop.auto_bump` / `shop.auto_highlight` 后，按主题每天尝试一次，顶贴与高亮各自设置每日预算，余额低于保留线时跳过。
+- **工具商店与自动顶贴 / 高亮**：解析 `/tool-shop/` 商品列表（跳过头像链接取标题，识别售罄/下架状态）、背包与购买表单；商品详情页价格读取「价格信息」的价格行；售罄/下架商品不提交购买；`shop buy <id>` 手动购买。开启 `shop.auto_bump` / `shop.auto_highlight` 后，按主题每天尝试一次，顶贴与高亮各自设置每日预算，余额低于保留线时跳过。
 - **取款与转账**：`withdraw` 从银行取回指定金额，支持 `--all` 与 `--dry-run`；`transfer` 向指定用户转账（需确认）。开启 `transfer.auto_enabled` 后，按收款人列表、单次金额、每日次数与保留线自动转账。
 - **自动任务入口**：`run`、守护进程与面板一键执行在开头按配置处理 VIP 自动续费、自动转账、自动顶贴与高亮，每步输出回执。写操作默认关闭，在设置页开启时需二次确认并显示预算、收款人与主题配置提示。
-- **配置文件**：111 项行为参数集中在 `config.json`。`config` 打印带批注的当前配置，`config --set key=value` 修改单项并保存，`config.schema.json` 为编辑器提供补全与校验。
+- **配置文件**：112 项行为参数集中在 `config.json`。`config` 打印带批注的当前配置，`config --set key=value` 修改单项并保存，`config.schema.json` 为编辑器提供补全与校验。
 - **维护命令**：`history` 查看执行记录，`cookie --check` 检查 Cookie 状态，`autostart` 配置开机自启（Termux:Boot / systemd / launchd / Windows 任务计划程序），`update` 获取新版本：优先读取 GitHub Release；GitHub 不可达时从 jsDelivr 元数据解析最新版本，依次尝试四个精确版本节点，并采用版本号最高且不低于当前的载荷。
 
 ## 文档
@@ -89,7 +89,7 @@ curl -fsSL https://raw.githubusercontent.com/Caesar1486/minebbs-auto/main/instal
 如果 `raw.githubusercontent.com` 解析不了（部分移动网络会出现），可改用 jsDelivr 镜像。下面的地址带当前版本标签，各节点内容一致；安装脚本内部会解析最新版本并依次尝试四个精确版本节点：
 
 ```bash
-curl -fsSL https://cdn.jsdelivr.net/gh/Caesar1486/minebbs-auto@v2.6.3/install.sh | sh
+curl -fsSL https://cdn.jsdelivr.net/gh/Caesar1486/minebbs-auto@v2.6.4/install.sh | sh
 ```
 
 **Windows**（PowerShell）：
@@ -194,7 +194,7 @@ python3 minebbs_auto.py
 | `python3 minebbs_auto.py withdraw <金额> [--all] [--dry-run] [--yes]` | 从银行取回指定金额；`--dry-run` 只检查不提交 |
 | `python3 minebbs_auto.py ledger [--pages N] [--csv] [--out 文件]` | 翻积分流水并按事件汇总；`--csv` 导出到 `exports/` |
 | `python3 minebbs_auto.py rank [--key 榜名] [--me]` | 查看社区排行榜；`--me` 只显示自己的名次 |
-| `python3 minebbs_auto.py vip [--auto on\|off] [--renew] [--force] [--dry-run] [--yes]` | 查看 VIP 状态、开关自动续费或手动续费 |
+| `python3 minebbs_auto.py vip [--auto on\|off] [--plan 套餐] [--renew] [--force] [--dry-run] [--yes] [--json]` | 查看 VIP 状态与全部套餐、开关自动续费或按指定套餐续费 |
 | `python3 minebbs_auto.py shop list\|inventory\|buy <id> [--yes]` | 查看工具商店商品 / 背包，或购买指定商品 |
 | `python3 minebbs_auto.py transfer <用户> <金额> [--message 留言] [--yes]` | 给指定用户转账（默认先确认） |
 | `python3 minebbs_auto.py community` | 拉取未读提醒、最近私信、我的资源与排行榜概要 |
@@ -248,7 +248,7 @@ python3 minebbs_auto.py autostart disable   # 关闭并删除配置
 | `daemon` | `window_start` `window_end` `daily_center` `daily_sigma_ratio` `scan_min_minutes` `scan_max_minutes` `first_scan_min_sec` `first_scan_max_sec` `quiet_start` `quiet_end` `quiet_jitter_min` `quiet_jitter_max` `tick_seconds` `auth_retry_minutes` `retry_daily_minutes` `retry_scan_minutes` `start_timeout_seconds` `stop_timeout_seconds` | 每日时间窗与分布、巡检节奏、静默时段、循环与各类退避时间 |
 | `http` | `timeout` `pace_min` `pace_max` | 单次请求超时与请求后停顿范围 |
 | `human` | `pause_scale` `typing_min` `typing_max` `typing_cap` | 操作停顿倍率与打字节奏 |
-| `vip` | `auto_renew` `renew_days_before` `upgrade_id` `cost_gold` `min_gold_reserve` `upgrades_path` `remind_days` | VIP 状态页路径、自动续费开关、提前提醒天数、目标升级 ID、费用与余额保留线 |
+| `vip` | `auto_renew` `renew_days_before` `upgrade_id` `preferred_plan` `cost_gold` `min_gold_reserve` `upgrades_path` `remind_days` | VIP 状态页路径、自动续费开关、提前提醒天数、优先套餐（套餐名或升级 ID）、兼容升级 ID、兜底费用与余额保留线 |
 | `ledger` | `max_pages` `export_dir` `resource_event` | 流水翻页上限、CSV 导出目录、识别资源出售的事件名 |
 | `community` | `alerts_limit` `dm_limit` `rank_keys` `rank_max_pages` `alerts_path` `dm_path` `members_path` `resources_path` | 提醒 / 私信 / 排行榜 / 我的资源抓取条数、榜单维度与页面路径 |
 | `shop` | `enabled` `auto_bump` `bump_item_id` `bump_item_cost` `bump_threads` `bump_budget_per_day` `auto_highlight` `highlight_item_id` `highlight_item_cost` `highlight_threads` `highlight_budget_per_day` `min_gold_reserve` | 工具商店解析、自动顶贴 / 高亮商品 ID 与单价、目标主题列表、分开的每日预算、余额保留线（自动写操作默认关） |

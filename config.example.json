@@ -136,6 +136,7 @@
     "auto_renew": false,
     "renew_days_before": 2,
     "upgrade_id": 1,
+    "preferred_plan": "",
     "cost_gold": 1000,
     "min_gold_reserve": 100,
     "upgrades_path": "/account/upgrades",

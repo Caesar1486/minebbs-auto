@@ -2,6 +2,34 @@
 
 格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [2.6.6] - 2026-12-26
+
+### 修复
+
+- 修复工具商店购买流程与真实站点不一致的问题：真实站点的 `/tool-shop/<id>/purchase` 页面按钮是「加入购物车」，POST 后只会把商品放进购物车，并不会直接扣款发货。`do_buy_item()` 现在按真实流程走：详情页核对价格 / 用户组 / 限购 / 钱包 → `POST /tool-shop/<id>/purchase` 加购 → 读取 `/tool-shop/checkout` 确认目标商品出现 → 只勾选目标商品向 `/tool-shop/checkout/update` 提交 `_xfToken`、`cart_keys[]`、`quantity[<key>]`、`purchase=""` → 再读付款台、背包与详情页钱包核验结果。旧版按钮为「购买 / 确认」的直接购买模板继续兼容。
+- 修复背包解析只扫全页链接、无法区分条目的问题：`parse_inventory()` 识别空背包提示「没有要显示的项目」，优先按表格行 / `dataList-row` / `<li>` 行解析 `/tool-shop/<id>/` 标题链接、数量（「数量 / 剩余 / 次数」、`xN`）与到期时间，无行结构时退回旧扫描。
+- 购买失败时自动清理本次新加购的商品（`delete=1`），不把失败商品留在购物车；如果目标商品本来就在购物车里，不重复加购、失败时也不误删。
+- 购买页识别「已达限额 / 已售罄 / 已下架 / 库存不足」等拦截文案并直接返回，不再把限额提示当成可购买；数量按单价乘总价先查余额，余额不足在打开购买页和提交前直接拦下并显示差额。
+
+### 新增
+
+- 付款台解析 `parse_shop_checkout()`：解析购物车行（key、商品 ID、标题、规格、数量、金额、币种）、总金额、钱包与 `_xfToken`；新增 `shop cart` 查看购物车、`shop clear [--yes]` 清空购物车，`shop buy <id> [--quantity N]` 支持购买数量。
+- 购买结果返回字段补齐 `quantity / cost / cart_added / delivered / charged / wallet_after / inventory_item / flow`；成功时优先显示「购买成功，已到背包：<名字> ×N」，若已扣款或付款台已清空但背包暂未刷新，会提示稍后查看背包。
+- 账户中心商店页读取付款台并显示「购物车：N 件 · 金额」；`b` 购买确认文案改为「将加入购物车并结算，钱会直接扣，买错不退」，仍先预检再确认。
+- 新增 `tests/test_v266.py`（17 项）与 `tests/ui_v266_test.py`（2 组），覆盖真实付款台样本解析、加购结算闭环、数量 2、余额不足零提交、限额拦截、失败清理、已在购物车不重复加购、加购 JSON 错误、扣款但背包延迟、空提示响应靠背包 + 钱包确认、CLI `cart` / `clear` / `--quantity` 和面板 `b` 完整闭环。
+
+### 说明
+
+- 2026-12-26 只读核对真实站点：购买页按钮为「加入购物车」，付款台结算表单 action 为 `/tool-shop/checkout/update`，字段 `_xfToken`、`cart_keys[]`（真实值示例 `136214-9-0`）、`quantity[<key>]`，按钮 `name="purchase"` 才是最终购买，`name="delete" value="1"` 删除所选；背包空状态为「没有要显示的项目」。
+- 在真实账号上验证过「加入购物车 → 付款台出现 → 删除所选 → 购物车为空」，未提交真实 `purchase`，没有产生扣费或订单；当前账号余额 197 金粒 / 0 钻石 / 15 紫水晶，且没有同时满足余额和权限组的商品，因此真实最终扣款与到背包仍待有可购商品后验证。
+- 2026-12-26 真实站点交互中，headless Chromium 页面内 JS AJAX 提交会触发 468 安全验证；在刷新后的页面移除表单 `data-xf-init` 并以原生 `HTMLFormElement.prototype.submit` 普通提交可通过验证。程序内仍使用普通 HTTP 表单提交，不依赖该浏览器操作。
+- 版本号升到 2.6.6，`install.sh` / `install.ps1` 内置回退标签与文档示例同步更新；配置项不变（仍为 112 项）。
+
+### 测试
+
+- 单元测试 192 项（`test_parsers.py` 82 + `test_v26.py` 57 + `test_v264.py` 24 + `test_v265.py` 12 + `test_v266.py` 17），`requests` 与 `MINEBBS_HTTP=urllib` 双后端通过；`ui_account_center_test.py`、`ui_v264_test.py`、`ui_v265_test.py`、`ui_v266_test.py`、`ui_stability_test.py` 通过。
+- `pyflakes`、`py_compile`、`vermin -t=3.6-`（最低 3.6）通过。
+
 ## [2.6.5] - 2026-12-26
 
 ### 修复

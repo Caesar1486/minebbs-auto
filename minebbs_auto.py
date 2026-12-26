@@ -59,7 +59,7 @@ import urllib.parse
 import urllib.request
 from datetime import datetime, timedelta
 
-VERSION = "2.6.5"
+VERSION = "2.6.6"
 BASE = "https://www.minebbs.com"
 
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -2779,18 +2779,67 @@ def parse_shop_items(html):
     return out
 
 def parse_inventory(html):
-    """解析 /tool-shop/inventory/ 背包页：返回 [{title, count}]（读不到返回 []）。
+    """解析 /tool-shop/inventory/ 背包页：返回 [{id, title, count, expiry}]。
 
-    背包页当前账号是空的，没有真实条目样本；用通用的行扫描兜底，等有样本
-    再补精确字段。
+    空背包页面会显示「没有要显示的项目」，直接返回 []。非空页面按表格行 /
+    dataList 行 / 列表项逐个找 `/tool-shop/<id>/` 标题链接，并在该行里读
+    「数量 / 剩余 / 次数」「xN」「过期 / 到期」；读不到精确数量时 count 留空，
+    由调用方按行数判断。页面没有行结构时退回全页链接扫描（兼容旧夹具）。
     """
-    out = []
-    # 常见模板：每行带商品链接 /tool-shop/<id>/ 或 /tool-shop/inventory/<id>/
-    for m in re.finditer(r'<a\b[^>]*href="/tool-shop/(?:inventory/)?(\d+)/?"[^>]*>(.*?)</a>', html, re.S):
-        title = _unescape_text(m.group(2))
+    html = html or ""
+    main = html
+    pm = re.search(r'<div\b[^>]*class="[^"]*p-body-pageContent[^"]*"[^>]*>', html, re.I)
+    if pm:
+        start = pm.end()
+        end = html.find("<footer", start)
+        main = html[start:end if end > 0 else len(html)]
+    link_re = re.compile(r'<a\b[^>]*href="/tool-shop/(?:inventory/)?(\d+)/?"[^>]*>(.*?)</a>', re.S | re.I)
+
+    def _row_item(am, context):
+        inner = am.group(2)
+        if "<img" in inner.lower():
+            return None
+        title = _unescape_text(inner)
         if len(title) < 2:
+            return None
+        ctx_txt = _unescape_text(context)
+        count = ""
+        cm = re.search(r'(?:数量|剩余|次数)\s*[:：]?\s*(\d+)', ctx_txt)
+        if not cm:
+            cm = re.search(r'[x×]\s*(\d+)', ctx_txt, re.I)
+        if cm:
+            count = cm.group(1)
+        expiry = ""
+        em = re.search(r'(?:过期|到期|有效期)\s*[:：]?\s*([0-9][0-9/:\-. ]{3,24})', ctx_txt)
+        if em:
+            expiry = em.group(1).strip()
+        return {"id": int(am.group(1)), "title": title, "count": count, "expiry": expiry}
+
+    out = []
+    # 优先按表格行 / 列表项 / dataList 行解析，行内上下文最干净。
+    containers = re.findall(r'<tr\b[^>]*>.*?</tr>', main, re.S | re.I)
+    if not containers:
+        containers = re.findall(r'<div\b[^>]*class="[^"]*dataList-row[^"]*"[^>]*>.*?(?=<div\b[^>]*class="[^"]*dataList-row|$)', main, re.S | re.I)
+    if not containers:
+        containers = re.findall(r'<li\b[^>]*>.*?</li>', main, re.S | re.I)
+    for row in containers:
+        if "/tool-shop/" not in row:
             continue
-        out.append({"id": int(m.group(1)), "title": title, "count": ""})
+        for am in link_re.finditer(row):
+            item = _row_item(am, row)
+            if item:
+                out.append(item)
+    if out:
+        return out
+    # 只有空提示、没有任何道具链接：就是空背包。
+    if "没有要显示的项目" in main:
+        return []
+    # 没有行结构的旧页面 / 夹具：全页扫描，上下文取链接附近一段。
+    for am in link_re.finditer(main):
+        ctx = main[max(0, am.start() - 200):am.end() + 600]
+        item = _row_item(am, ctx)
+        if item:
+            out.append(item)
     return out
 
 
@@ -2825,6 +2874,328 @@ def parse_shop_item_detail(html):
     }
 
 
+def _form_block_html(html, action_keyword=None, class_keyword=None):
+    """返回第一个匹配的表单 (action, 表单内部 HTML, form 开标签) 或 None。"""
+    low = html.lower()
+    for fm in re.finditer(r"<form\b[^>]*>", html, re.I):
+        tag = fm.group(0)
+        if class_keyword and class_keyword not in tag:
+            continue
+        end = low.find("</form>", fm.end())
+        if end < 0:
+            continue
+        inner = html[fm.end():end]
+        attrs = _tag_attrs(tag)
+        action = attrs.get("action", "")
+        if action_keyword and action_keyword not in (action + " " + inner[:400]):
+            continue
+        return action, inner, tag
+    return None
+
+
+def _shop_parse_amount(text):
+    """从「500 金粒」这种文字里取 (金额, 币种)，读不到返回 (None, "")。"""
+    m = re.search(r'([\d,.]+)\s*(金粒|钻石|紫水晶)', str(text or ""))
+    if not m:
+        return None, ""
+    try:
+        return _num(m.group(1)), m.group(2)
+    except Exception:
+        return None, ""
+
+
+def _shop_wallet(html):
+    """从详情页 / 付款台的「钱包」块读余额，返回 {币种: 数值}。"""
+    html = html or ""
+    pos = -1
+    for kw in ('data-widget-definition="dbtech_shop_wallet"',
+               'class="block wallet', "class='block wallet"):
+        pos = html.find(kw)
+        if pos >= 0:
+            break
+    seg = html[pos:pos + 5000] if pos >= 0 else html
+    wallet = {}
+    for cur in ("金粒", "钻石", "紫水晶"):
+        m = re.search(r'<dt>\s*' + cur + r'\s*</dt>\s*<dd[^>]*>\s*([\d,.]+)\s*</dd>', seg, re.S)
+        if m:
+            wallet[cur] = _num(m.group(1))
+    return wallet
+
+
+def parse_shop_checkout(html):
+    """解析 /tool-shop/checkout 付款台。
+
+    返回 {items, count, total, wallet, token, action, empty, has_form}。
+    每个 item：{key, id, title, variant, quantity, amount, currency}，key 是
+    结算表单里的 `cart_keys[]` 值（如 `136214-9-0`），提交付款时要原样带回。
+    """
+    html = html or ""
+    form = find_form(html, action_keyword="/tool-shop/checkout/update")
+    block = _form_block_html(html, action_keyword="/tool-shop/checkout/update")
+    scope = block[1] if block else html
+    token = ""
+    action = "/tool-shop/checkout/update"
+    if form:
+        action = form[0] or action
+        for k, v in form[1]:
+            if k == "_xfToken":
+                token = v
+                break
+    items = []
+    for cm in re.finditer(r'<input\b[^>]*>', scope, re.I):
+        attrs = _tag_attrs(cm.group(0))
+        if attrs.get("name") != "cart_keys[]":
+            continue
+        key = str(attrs.get("value") or "").strip()
+        if not key:
+            continue
+        row_start = scope.rfind("<tr", 0, cm.start())
+        row_end = scope.find("</tr>", cm.end())
+        if row_start < 0 or row_end < 0:
+            row_start = max(0, cm.start() - 600)
+            row_end = min(len(scope), cm.end() + 1200)
+        row = scope[row_start:row_end]
+        sid = 0
+        title = ""
+        for am in re.finditer(r'<a\b[^>]*href="/tool-shop/(\d+)/"[^>]*>(.*?)</a>', row, re.S | re.I):
+            inner = am.group(2)
+            if "<img" in inner.lower():
+                continue
+            txt = _unescape_text(inner)
+            if txt:
+                sid = int(am.group(1))
+                title = txt
+                break
+        if not sid:
+            parts = key.split("-")
+            if len(parts) >= 2 and parts[1].isdigit():
+                sid = int(parts[1])
+        variant = ""
+        vm = re.search(r'<span\b[^>]*class="[^"]*dataList-hint[^"]*"[^>]*>(.*?)</span>', row, re.S)
+        if vm:
+            variant = _unescape_text(vm.group(1))
+        qty = 1
+        for im in re.finditer(r'<input\b[^>]*>', row, re.I):
+            ia = _tag_attrs(im.group(0))
+            if ia.get("name") == "quantity[%s]" % key:
+                try:
+                    qty = max(1, int(float(ia.get("value") or 1)))
+                except Exception:
+                    qty = 1
+                break
+        amount = None
+        currency = ""
+        tds = re.findall(r'<td\b[^>]*>(.*?)</td>', row, re.S | re.I)
+        for td in reversed(tds):
+            amount, currency = _shop_parse_amount(_unescape_text(td))
+            if amount is not None:
+                break
+        if amount is None:
+            found = re.findall(r'([\d,.]+)\s*(金粒|钻石|紫水晶)', _unescape_text(row))
+            if found:
+                amount = _num(found[-1][0])
+                currency = found[-1][1]
+        items.append({
+            "key": key,
+            "id": sid,
+            "title": title or (("商品 %d" % sid) if sid else "道具"),
+            "variant": variant,
+            "quantity": qty,
+            "amount": amount,
+            "currency": currency,
+        })
+    total = {}
+    idx = html.find("总金额")
+    if idx >= 0:
+        seg = html[idx:idx + 1200]
+        # 只认总金额后面 <ul> 里的 <li> 金额，不能把下面的钱包块也扫进来。
+        um = re.search(r'</b>\s*<ul[^>]*>(.*?)</ul>', seg, re.S)
+        if um:
+            for li in re.findall(r'<li\b[^>]*>(.*?)</li>', um.group(1), re.S | re.I):
+                amount, cur = _shop_parse_amount(_unescape_text(li))
+                if amount is not None and cur:
+                    total[cur] = total.get(cur, 0.0) + amount
+    return {
+        "items": items,
+        "count": len(items),
+        "total": total,
+        "wallet": _shop_wallet(html),
+        "token": token,
+        "action": action,
+        "empty": not items,
+        "has_form": bool(form),
+    }
+
+
+def _purchase_form_info(html, purchase_path=None):
+    """解析 /tool-shop/<id>/purchase 兑换页：返回表单、按钮文字和拦截原因。
+
+    DBTech Shop 2.x 的按钮是「加入购物车」，POST 只把道具放进购物车，真正
+    扣款和发货在 /tool-shop/checkout/update（按钮 name="purchase"）；旧模板
+    或直接购买页的按钮是「购买 / 确认」，仍走直接提交。uses_cart 用来区分。
+    """
+    form = find_form(html, action_keyword=purchase_path or "/purchase")
+    block = _form_block_html(html, action_keyword=purchase_path or "/purchase")
+    buttons = []
+    if block:
+        for bm in re.finditer(r'<button\b[^>]*>(.*?)</button>', block[1], re.S | re.I):
+            txt = _unescape_text(bm.group(1))
+            if txt:
+                buttons.append(txt)
+    scope = html or ""
+    pm = re.search(r'<div\b[^>]*class="[^"]*p-body-pageContent[^"]*"[^>]*>', scope, re.I)
+    if pm:
+        scope = scope[pm.start():pm.start() + 15000]
+    blocked = ""
+    for pat in (r'已达限额[^<\n]{0,80}', r'已售罄', r'已下架', r'暂停购买', r'库存不足'):
+        mm = re.search(pat, scope)
+        if mm:
+            blocked = _unescape_text(mm.group(0)).strip()
+            break
+    if not blocked:
+        err = _page_error(scope) or _page_error(html)
+        if err:
+            blocked = err
+    return {
+        "form_found": bool(form),
+        "uses_cart": any("购物车" in b for b in buttons),
+        "action": form[0] if form else "",
+        "fields": list(form[1]) if form else [],
+        "buttons": buttons,
+        "blocked_reason": blocked,
+    }
+
+
+def _xf_response_success(text):
+    """判断 XenForo 响应是否带成功信号（JSON status=ok 或成功提示条/文案）。"""
+    s = str(text or "")
+    t = s.strip()
+    if not t:
+        return False
+    if t.startswith("{"):
+        try:
+            d = json.loads(t)
+            if isinstance(d, dict) and str(d.get("status") or "").lower() == "ok":
+                return True
+        except Exception:
+            pass
+    if "blockMessage--success" in s:
+        return True
+    return any(k in s for k in ("购买成功", "兑换成功", "成功购买"))
+
+
+def remove_cart_items(client, keys=None):
+    """从付款台删除指定 cart_keys（keys=None 清空全部）。返回 {ok, removed, message}。"""
+    st, ch = client.get("/tool-shop/checkout")
+    if is_waf(st, ch):
+        raise WafBlocked()
+    if st >= 400:
+        return {"ok": False, "removed": 0, "message": "付款台返回 HTTP %s" % st}
+    cart = parse_shop_checkout(ch)
+    want = None if keys is None else set(str(k) for k in keys)
+    targets = [it["key"] for it in cart["items"] if want is None or it["key"] in want]
+    if not targets:
+        return {"ok": True, "removed": 0, "message": "购物车是空的"}
+    form = find_form(ch, action_keyword="/tool-shop/checkout/update")
+    token = ""
+    if form:
+        for k, v in form[1]:
+            if k == "_xfToken":
+                token = v
+                break
+    if not token:
+        return {"ok": False, "removed": 0, "message": "付款台没找到结算表单或校验 token"}
+    body = [("_xfToken", token)]
+    body.extend(("cart_keys[]", k) for k in targets)
+    body.append(("delete", "1"))
+    human_pause(0.5, 1.2)
+    st2, rh = client.post("/tool-shop/checkout/update", body, headers={
+        "Referer": BASE + "/tool-shop/checkout",
+    })
+    if is_waf(st2, rh):
+        raise WafBlocked()
+    err = _xf_response_error(rh)
+    if err:
+        return {"ok": False, "removed": 0, "message": "删除购物车商品失败：" + err}
+    st3, ch3 = client.get("/tool-shop/checkout")
+    if is_waf(st3, ch3):
+        raise WafBlocked()
+    if st3 >= 400:
+        return {"ok": False, "removed": 0, "message": "删除后付款台返回 HTTP %s" % st3}
+    left = set(it["key"] for it in parse_shop_checkout(ch3)["items"])
+    removed = sum(1 for k in targets if k not in left)
+    ok = removed == len(targets)
+    return {
+        "ok": ok,
+        "removed": removed,
+        "message": ("已移出购物车 %d 件" % removed) if ok
+                   else "购物车里有 %d 件没删掉" % (len(targets) - removed),
+    }
+
+
+def _cleanup_cart_items(client, keys):
+    """失败后把本次新加进购物车的道具删掉；清不掉不抛异常，返回是否成功。"""
+    try:
+        r = remove_cart_items(client, keys)
+        return bool(r.get("ok"))
+    except Exception:
+        return False
+
+
+def _fetch_inventory(client):
+    """拉背包并解析；网络/页错返回 None（表示未知），WAF 继续抛。"""
+    try:
+        st, ih = client.get("/tool-shop/inventory/")
+        if is_waf(st, ih):
+            raise WafBlocked()
+        if st != 200:
+            return None
+        return parse_inventory(ih)
+    except WafBlocked:
+        raise
+    except Exception:
+        return None
+
+
+def _inv_count(item):
+    """背包条目里的数量；读不到数字返回 None。"""
+    if not item:
+        return None
+    m = re.search(r'\d+', str(item.get("count") or ""))
+    return float(m.group(0)) if m else None
+
+
+def _norm_title(text):
+    return re.sub(r'\s+', '', str(text or ""))
+
+
+def _inventory_quantity(items, sid, title):
+    """在背包条目里找道具：返回 (是否有, 数量合计)。没有精确数量就按条目数算。"""
+    if items is None:
+        return False, 0.0
+    sid = int(sid)
+    matches = [x for x in items if int(x.get("id") or 0) == sid]
+    if not matches and title:
+        key = _norm_title(title)
+        if key:
+            for x in items:
+                t = _norm_title(x.get("title") or "")
+                if t and (t in key or key in t):
+                    matches.append(x)
+    if not matches:
+        return False, 0.0
+    total = 0.0
+    any_num = False
+    for x in matches:
+        c = _inv_count(x)
+        if c is not None:
+            total += c
+            any_num = True
+    if not any_num:
+        total = float(len(matches))
+    return True, total
+
+
 def _xf_response_error(text):
     """从 XenForo 响应（HTML 片段或 JSON）里取错误说明，没有返回空串。"""
     err = _page_error(text)
@@ -2852,18 +3223,32 @@ def _xf_response_error(text):
     return ""
 
 
-def do_buy_item(client, cfg, item_id, confirm=False):
-    """买一个工具商店商品（/tool-shop/<id>/purchase 的 overlay 表单）。
+def do_buy_item(client, cfg, item_id, confirm=False, quantity=1):
+    """买一个工具商店商品（真流程：详情预检 → 加入购物车 → 付款台结算 → 背包核验）。
+
+    DBTech Shop 2.x 的 /tool-shop/<id>/purchase 表单按钮是「加入购物车」，
+    POST 后只是把道具放进购物车；真正扣款和发货在 /tool-shop/checkout 的
+    「购买」按钮：POST /tool-shop/checkout/update，带 cart_keys[]、
+    quantity[<key>] 和 purchase。旧模板若按钮是「购买 / 确认」，仍按直接
+    购买处理（兼容旧页面）。
 
     这是花钱操作：调用方必须显式确认（confirm=True 或用户输入 --yes）。
-    返回 dict：{ok, item, price, currency, message, group, limit, wallet, balance_ok}；
-    表单找不到/出错抛异常或 ok=False。余额不足会在提交表单前直接返回原因。
+    返回 dict 兼容旧字段，并带 quantity / cost / cart_added / delivered /
+    charged / wallet_after / inventory_item；余额不足会在打开购买页或加购前
+    直接返回原因。
     """
     sid = str(int(item_id))
+    try:
+        qty = max(1, int(quantity))
+    except Exception:
+        qty = 1
     shop_path = "/tool-shop/%s/" % sid
     purchase_path = "/tool-shop/%s/purchase" % sid
     res = {"ok": False, "item": None, "price": None, "currency": "", "message": "",
-           "group": "", "limit": "", "wallet": {}, "balance_ok": True}
+           "group": "", "limit": "", "wallet": {}, "balance_ok": True,
+           "quantity": qty, "cost": None, "cart_added": False,
+           "delivered": False, "charged": False, "wallet_after": None,
+           "inventory_item": None}
     status, html = client.get(shop_path)
     if is_waf(status, html):
         raise WafBlocked()
@@ -2886,6 +3271,8 @@ def do_buy_item(client, cfg, item_id, confirm=False):
     if p:
         res["price"] = _num(p.group(1))
         res["currency"] = p.group(2)
+    if res["price"] is not None:
+        res["cost"] = res["price"] * qty
     detail = parse_shop_item_detail(html)
     res["group"] = detail.get("group") or ""
     res["limit"] = detail.get("limit") or ""
@@ -2895,11 +3282,14 @@ def do_buy_item(client, cfg, item_id, confirm=False):
     # 余额前置检查：金额明确且页面读到了对应币种余额，不足就不打开购买页、不提交
     if res["price"] is not None and res["currency"] and res["currency"] in res["wallet"]:
         have = res["wallet"][res["currency"]]
-        if have + 1e-9 < res["price"]:
+        need = res["price"] * qty
+        if have + 1e-9 < need:
             res["balance_ok"] = False
-            res["message"] = "余额不足：需要 %s %s，当前只有 %s %s（差 %s）" % (
-                fmt_money(res["price"]), res["currency"],
-                fmt_money(have), res["currency"], fmt_money(res["price"] - have))
+            price_part = "%s %s" % (fmt_money(need), res["currency"])
+            if qty > 1:
+                price_part += "（%s × %d）" % (fmt_money(res["price"]), qty)
+            res["message"] = "余额不足：需要 %s，当前只有 %s %s（差 %s）" % (
+                price_part, fmt_money(have), res["currency"], fmt_money(need - have))
             return res
     if not confirm:
         if not on_sale:
@@ -2917,16 +3307,29 @@ def do_buy_item(client, cfg, item_id, confirm=False):
         raise WafBlocked()
     if status >= 400:
         raise RuntimeError("购买页返回 HTTP %s" % status)
-    form = find_form(ph, action_keyword=purchase_path) or find_form(ph, action_keyword="/tool-shop/")
-    if not form:
-        res["message"] = "购买页没找到提交表单（可能需要浏览器验证或页面改版）"
+    info = _purchase_form_info(ph, purchase_path)
+    if info.get("uses_cart"):
+        return _buy_via_cart(client, res, sid, qty, info, shop_path, purchase_path)
+    # 旧模板 / 直接购买页：提交按钮就是「购买 / 确认」
+    if not info.get("form_found"):
+        if info.get("blocked_reason"):
+            res["message"] = "暂时不能购买：" + info["blocked_reason"]
+        else:
+            res["message"] = "购买页没找到提交表单（可能需要浏览器验证或页面改版）"
         return res
-    action, fields = form
-    data = dict(fields)
-    # 数量字段默认 1
+    if info.get("blocked_reason"):
+        res["message"] = "暂时不能购买：" + info["blocked_reason"]
+        return res
+    action = info.get("action") or purchase_path
+    data = dict(info.get("fields") or [])
+    qset = False
     for k in list(data.keys()):
-        if k.lower() in ("quantity", "amount", "count") and not str(data[k]).strip():
-            data[k] = "1"
+        kl = k.lower()
+        if kl in ("quantity", "amount", "count") or kl.startswith("quantity["):
+            data[k] = str(qty)
+            qset = True
+    if not qset:
+        data["quantity"] = str(qty)
     human_pause(0.8, 2.0)
     status, rh = client.post(resolve_site_url(action) or purchase_path, data, headers={
         "Referer": BASE + shop_path,
@@ -2938,17 +3341,8 @@ def do_buy_item(client, cfg, item_id, confirm=False):
     if err:
         res["message"] = "购买失败：" + err
         return res
-    # 响应里的成功信号：XenForo overlay 成功时返回 JSON {"status":"ok","_redirect":...}
-    resp_ok = False
-    sresp = str(rh or "").strip()
-    if sresp.startswith("{"):
-        try:
-            jr = json.loads(sresp)
-            if isinstance(jr, dict) and str(jr.get("status") or "").lower() == "ok":
-                resp_ok = True
-        except Exception:
-            pass
-    if not resp_ok and any(k in rh for k in ("购买成功", "已购买", "成功购买", "兑换成功")):
+    resp_ok = _xf_response_success(rh)
+    if not resp_ok and any(k in rh for k in ("已购买", "成功购买")):
         resp_ok = True
     # 再查背包页：能看到该商品就确认成功
     inv_ok = False
@@ -2964,6 +3358,7 @@ def do_buy_item(client, cfg, item_id, confirm=False):
         pass
     ok = inv_ok or resp_ok
     res["ok"] = ok
+    res["delivered"] = bool(inv_ok or ok)
     if ok:
         res["message"] = ("购买成功" if inv_ok or not resp_ok
                           else "购买成功（背包页暂时没刷新出来，可稍后手动查看）")
@@ -2972,6 +3367,217 @@ def do_buy_item(client, cfg, item_id, confirm=False):
         if res["group"] and res["group"] not in ("无限制", "不限"):
             hint = "；该道具仅限「%s」购买" % res["group"]
         res["message"] = "提交了购买表单，但页面没有返回成功提示（可能余额不足、限购或权限不足%s）" % hint
+    return res
+
+
+def _buy_via_cart(client, res, sid, qty, info, shop_path, purchase_path):
+    """真实 DBTech Shop 购买流程：加入购物车 → 付款台提交 purchase → 核验到货。
+
+    只买当前这件商品：付款台里其它商品不勾选、不提交；如果这件商品已经在
+    购物车里就不重复加购。结算前若页面显示余额不足，或者提交后站点返回
+    明确错误，会把本次新加进购物车的道具删掉，避免留下垃圾。
+    """
+    sid_int = int(sid)
+    res["flow"] = "cart"
+    # 1. 先读付款台：商品已在购物车里就直接结算；同时记录背包基线
+    st_c, ch = client.get("/tool-shop/checkout")
+    if is_waf(st_c, ch):
+        raise WafBlocked()
+    if st_c >= 400:
+        res["message"] = "付款台返回 HTTP %s，没有提交购买" % st_c
+        return res
+    cart = parse_shop_checkout(ch)
+    inv_before = _fetch_inventory(client)
+    target_items = [it for it in cart["items"] if int(it.get("id") or 0) == sid_int]
+    added_keys = []
+    if not target_items:
+        # 2. 加购前再看一眼购买页拦截提示（如已达限额 / 售罄）
+        if info.get("blocked_reason"):
+            res["message"] = "暂时不能购买：" + info["blocked_reason"]
+            return res
+        data = {}
+        qname = ""
+        for k, v in info.get("fields") or []:
+            data[k] = v
+            kl = k.lower()
+            if kl in ("quantity", "amount", "count") or kl.startswith("quantity["):
+                qname = k
+        if not qname:
+            qname = "quantity"
+        data[qname] = str(qty)
+        human_pause(0.8, 2.0)
+        action = resolve_site_url(info.get("action") or purchase_path) or purchase_path
+        st_a, rh = client.post(action, data, headers={
+            "Referer": BASE + purchase_path,
+        })
+        if is_waf(st_a, rh):
+            raise WafBlocked()
+        err = _xf_response_error(rh)
+        if err:
+            res["message"] = "加入购物车失败：" + err
+            return res
+        st_c2, ch = client.get("/tool-shop/checkout")
+        if is_waf(st_c2, ch):
+            raise WafBlocked()
+        if st_c2 >= 400:
+            res["message"] = "加购后付款台返回 HTTP %s" % st_c2
+            return res
+        cart = parse_shop_checkout(ch)
+        target_items = [it for it in cart["items"] if int(it.get("id") or 0) == sid_int]
+        if not target_items:
+            reason = ""
+            try:
+                reason = _purchase_form_info(rh, purchase_path).get("blocked_reason") or ""
+            except Exception:
+                reason = ""
+            if not reason:
+                reason = _xf_response_error(rh)
+            if not reason:
+                mm = re.search(r'已达限额[^<\n]{0,80}', rh or "")
+                if mm:
+                    reason = _unescape_text(mm.group(0)).strip()
+            res["message"] = "没有加入购物车：" + (
+                reason if reason else
+                "提交后购物车里没有出现「%s」（可能限购、权限不足或页面改版）" % (
+                    res.get("item") or ("商品 #%s" % sid)))
+            return res
+        added_keys = [it["key"] for it in target_items]
+        res["cart_added"] = True
+
+    target_items = [it for it in cart["items"] if int(it.get("id") or 0) == sid_int]
+    if not target_items:
+        res["message"] = "付款台里找不到该商品，没有提交购买"
+        return res
+    target_keys = [it["key"] for it in target_items]
+    if res.get("price") is None and target_items and target_items[0].get("amount") is not None:
+        res["price"] = float(target_items[0]["amount"]) / max(1, int(target_items[0].get("quantity") or 1))
+        res["currency"] = res.get("currency") or target_items[0].get("currency") or ""
+        res["cost"] = res["price"] * qty
+    # 加购/读取后按付款台钱包再核一次余额（详情页已查过，防止中途变价）
+    cur = res.get("currency") or ""
+    need = (res["price"] * qty) if res.get("price") is not None else None
+    wallet_now = cart.get("wallet") or {}
+    if cur and need is not None and cur in wallet_now and wallet_now[cur] + 1e-9 < need:
+        cleaned = _cleanup_cart_items(client, added_keys) if added_keys else False
+        res["balance_ok"] = False
+        price_part = "%s %s" % (fmt_money(need), cur)
+        if qty > 1:
+            price_part += "（%s × %d）" % (fmt_money(res["price"]), qty)
+        res["message"] = "余额不足：需要 %s，当前只有 %s %s（差 %s）%s" % (
+            price_part, fmt_money(wallet_now[cur]), cur,
+            fmt_money(need - wallet_now[cur]),
+            "（已将该商品移出购物车）" if cleaned else "")
+        return res
+    # 3. 读付款台的表单 token，构造结算提交（只勾选目标商品）
+    form = find_form(ch, action_keyword="/tool-shop/checkout/update")
+    token = ""
+    if form:
+        for k, v in form[1]:
+            if k == "_xfToken":
+                token = v
+                break
+    if not form or not token:
+        cleaned = _cleanup_cart_items(client, added_keys) if added_keys else False
+        res["message"] = "付款台没找到结算表单或校验 token，没有提交购买" + (
+            "（已将该商品移出购物车）" if cleaned else "")
+        return res
+    body = [("_xfToken", token)]
+    for k in target_keys:
+        body.append(("cart_keys[]", k))
+    for it in cart["items"]:
+        q = str(qty) if it["key"] in target_keys else str(it.get("quantity") or 1)
+        body.append(("quantity[%s]" % it["key"], q))
+    body.append(("purchase", ""))
+    human_pause(0.8, 2.0)
+    st_p, rh = client.post("/tool-shop/checkout/update", body, headers={
+        "Referer": BASE + "/tool-shop/checkout",
+    })
+    if is_waf(st_p, rh):
+        raise WafBlocked()
+    err = _xf_response_error(rh)
+    if err:
+        cleaned = _cleanup_cart_items(client, added_keys) if added_keys else False
+        res["message"] = "购买失败：" + err + ("（已将该商品移出购物车）" if cleaned else "")
+        return res
+    # 4. 核验：付款台里的目标商品是否消失、背包是否多出道具、详情页钱包是否扣款
+    cart_after = None
+    try:
+        st_ca, ch_after = client.get("/tool-shop/checkout")
+        if is_waf(st_ca, ch_after):
+            raise WafBlocked()
+        if st_ca == 200:
+            cart_after = parse_shop_checkout(ch_after)
+    except WafBlocked:
+        raise
+    except Exception:
+        cart_after = None
+    still_in_cart = False
+    if cart_after is not None:
+        still_in_cart = any(int(it.get("id") or 0) == sid_int for it in cart_after["items"])
+    inv_after = _fetch_inventory(client)
+    wallet_after = None
+    try:
+        st3, dh = client.get(shop_path)
+        if is_waf(st3, dh):
+            raise WafBlocked()
+        if st3 == 200:
+            wallet_after = parse_shop_item_detail(dh).get("wallet") or {}
+    except WafBlocked:
+        raise
+    except Exception:
+        wallet_after = None
+    res["wallet_after"] = wallet_after or {}
+    charged = False
+    if wallet_after and res.get("currency") and res.get("price") is not None:
+        cur2 = res["currency"]
+        before = (res.get("wallet") or {}).get(cur2)
+        after = wallet_after.get(cur2)
+        if before is not None and after is not None:
+            need2 = res["price"] * qty
+            if float(before) - float(after) >= need2 - 1e-6:
+                charged = True
+    found_b, have_b = _inventory_quantity(inv_before, sid_int, res.get("item"))
+    found_a, have_a = _inventory_quantity(inv_after, sid_int, res.get("item"))
+    delivered = bool(found_a and ((not found_b) or have_a > have_b))
+    inv_match = None
+    if delivered and inv_after:
+        for x in inv_after:
+            if int(x.get("id") or 0) == sid_int:
+                inv_match = x
+                break
+        if inv_match is None:
+            inv_match = {"id": sid_int, "title": res.get("item") or "道具", "count": ""}
+    resp_ok = _xf_response_success(rh)
+    cart_cleared = (cart_after is not None and not still_in_cart)
+    res["delivered"] = delivered
+    res["charged"] = charged
+    res["inventory_item"] = inv_match
+    if delivered:
+        res["ok"] = True
+        unit_title = (inv_match or {}).get("title") or res.get("item") or "道具"
+        if have_a and float(have_a).is_integer():
+            cnt_txt = " ×%d" % int(have_a)
+        elif have_a:
+            cnt_txt = " ×%s" % fmt_money(have_a)
+        else:
+            cnt_txt = ""
+        res["message"] = "购买成功，已到背包：%s%s" % (unit_title, cnt_txt)
+    elif charged or resp_ok or cart_cleared:
+        res["ok"] = True
+        if charged:
+            res["message"] = "已扣款，购买成功（背包页暂时没读到该道具，可稍后手动查看）"
+        elif resp_ok:
+            res["message"] = "购买成功（背包页暂时没刷新出来，可稍后手动查看）"
+        else:
+            res["message"] = "已提交购买，购物车中已移除该商品（背包页暂时没读到，可稍后手动查看）"
+    else:
+        hint = ""
+        if res.get("group") and res["group"] not in ("无限制", "不限"):
+            hint = "；该道具仅限「%s」购买" % res["group"]
+        res["message"] = "提交了购买表单，但页面没有返回成功提示（可能余额不足、限购或权限不足%s）" % hint
+        if added_keys and still_in_cart:
+            if _cleanup_cart_items(client, added_keys):
+                res["message"] += "（已将该商品移出购物车）"
     return res
 
 
@@ -5252,7 +5858,7 @@ class App:
             "tab": "overview", "loaded": set(), "err": "", "note": "",
             "tx": [], "rows": [], "ledger": None, "export_path": "",
             "rank": None, "rank_key": rank_keys[0], "shop": None, "inventory": None,
-            "last_fetch": 0.0, "comm": None, "vip_plan": "",
+            "cart": None, "last_fetch": 0.0, "comm": None, "vip_plan": "",
         }
 
         # ---- 各分页的数据加载（不发动画，safe_load 负责包 try / spin） ----
@@ -5341,6 +5947,18 @@ class App:
             except Exception:
                 inv = []
             meta["inventory"] = inv
+            cart_data = None
+            try:
+                st3, ch = self.client.get("/tool-shop/checkout")
+                if is_waf(st3, ch):
+                    raise WafBlocked()
+                if st3 == 200:
+                    cart_data = parse_shop_checkout(ch)
+            except WafBlocked:
+                raise
+            except Exception:
+                cart_data = None
+            meta["cart"] = cart_data
 
         LOADERS = {"overview": _load_overview, "ledger": _load_ledger, "vip": _load_vip,
                    "community": _load_community, "rank": _load_rank, "shop": _load_shop}
@@ -5767,10 +6385,21 @@ class App:
             if goods is None:
                 return [("工具商店", [dim("还没拉取到商品列表，按 r 重试")])]
             secs = []
+            bag_lines = []
             if inv:
-                secs.append(("背包", [fg(cut("• " + (x.get("title") or "道具")), MINT) for x in inv[:6]]))
+                for x in inv[:6]:
+                    extra = (" x" + str(x.get("count"))) if x.get("count") else ""
+                    bag_lines.append(fg(cut("• " + (x.get("title") or "道具") + extra), MINT))
             else:
-                secs.append(("背包", [dim("（空背包，或页面没解析出条目）")]))
+                bag_lines.append(dim("（空背包，或页面没解析出条目）"))
+            cart_data = meta.get("cart") or {}
+            if cart_data.get("items"):
+                tot = " + ".join("%s %s" % (fmt_money(v), k)
+                                 for k, v in (cart_data.get("total") or {}).items())
+                bag_lines.append(fg(cut("购物车：%d 件%s" % (
+                    cart_data.get("count") or len(cart_data["items"]),
+                    (" · " + tot) if tot else "")), GOLD))
+            secs.append(("背包", bag_lines))
             gl = []
             for it in goods[:10]:
                 available = it.get("available", True) is not False and it.get("price") is not None
@@ -6161,7 +6790,7 @@ class App:
                 group = str(pre.get("group") or "").strip()
                 if group and group not in ("无限制", "不限"):
                     warn = "（注意：该道具仅限「%s」购买）" % group
-                if not ask_yn("确认花货币购买 %s%s？买错不退" % (desc, warn), False):
+                if not ask_yn("确认购买 %s%s？（将加入购物车并结算，钱会直接扣，买错不退）" % (desc, warn), False):
                     continue
                 try:
                     br = spin("提交购买 …", lambda: do_buy_item(self.client, self.cfg, sid, confirm=True))
@@ -7629,13 +8258,18 @@ def cmd_vip(args):
 
 
 def cmd_shop(args):
-    """`shop list|inventory|buy <id> [--yes]`：看工具商店、背包，或买指定商品。"""
+    """`shop list|inventory|cart|buy <id> [--quantity N] [--yes]|clear`。"""
     cfg = load_config()
     act = args.action or "list"
     client = MineBBS(cfg)
     try:
-        if act in ("list", "inventory"):
-            path = "/tool-shop/" if act == "list" else "/tool-shop/inventory/"
+        if act in ("list", "inventory", "cart"):
+            if act == "list":
+                path = "/tool-shop/"
+            elif act == "inventory":
+                path = "/tool-shop/inventory/"
+            else:
+                path = "/tool-shop/checkout"
             st, html = client.get(path)
             if is_waf(st, html):
                 raise WafBlocked()
@@ -7657,7 +8291,7 @@ def cmd_shop(args):
                         extra.append("销量 " + it["sold"])
                     say("  #%-3s %-22s %s%s" % (it["id"], str(it.get("title") or "")[:22], price,
                                                 ("  " + " · ".join(extra)) if extra else ""))
-            else:
+            elif act == "inventory":
                 inv = parse_inventory(html)
                 if args.json:
                     say(json.dumps(inv, ensure_ascii=False, indent=2))
@@ -7667,21 +8301,68 @@ def cmd_shop(args):
                 else:
                     say("背包（%d 件）：" % len(inv))
                     for it in inv:
-                        say("  #%-3s %s x%s" % (it.get("id"), it.get("title"), it.get("count") or "?"))
+                        extra = []
+                        if it.get("expiry"):
+                            extra.append("到期 " + it["expiry"])
+                        say("  #%-3s %s x%s%s" % (it.get("id"), it.get("title"),
+                                                   it.get("count") or "?",
+                                                   ("  " + " · ".join(extra)) if extra else ""))
+            else:
+                cart = parse_shop_checkout(html)
+                if args.json:
+                    say(json.dumps(cart, ensure_ascii=False, indent=2))
+                    return 0
+                if not cart["items"]:
+                    say("购物车是空的")
+                    return 0
+                say("购物车（%d 件）：" % cart["count"])
+                for it in cart["items"]:
+                    if it.get("amount") is not None:
+                        price = "%s %s" % (fmt_money(it["amount"]), it.get("currency") or "")
+                    else:
+                        price = "?"
+                    extra = (" · " + it["variant"]) if it.get("variant") else ""
+                    say("  #%-3s %s x%d  %s%s" % (
+                        it.get("id"), it.get("title"), it.get("quantity") or 1, price, extra))
+                if cart.get("total"):
+                    say("总金额：" + " + ".join(
+                        "%s %s" % (fmt_money(v), k) for k, v in cart["total"].items()))
+                if cart.get("wallet"):
+                    say("钱包：" + " · ".join(
+                        "%s %s" % (k, fmt_money(v)) for k, v in cart["wallet"].items()))
             return 0
+        if act == "clear":
+            r = remove_cart_items(client, None)
+            client.sync_cookies()
+            if args.json:
+                say(json.dumps(r, ensure_ascii=False, indent=2))
+                return 0 if r.get("ok") else 1
+            say(("✓ " if r.get("ok") else "✗ ") + str(r.get("message") or ""))
+            return 0 if r.get("ok") else 1
         if act == "buy":
             if not args.item_id:
-                say("用 shop buy <商品ID> --yes")
+                say("用 shop buy <商品ID> [--quantity N] --yes")
                 return 1
+            qty = max(1, int(getattr(args, "quantity", 1) or 1))
             if not args.yes:
-                r = do_buy_item(client, cfg, args.item_id, confirm=False)
-                say("要买的是：%s · 价格 %s %s" % (
-                    r.get("item") or ("商品 %s" % args.item_id),
-                    ("%g" % r["price"]) if r.get("price") is not None else "?",
-                    r.get("currency") or ""))
-                say("确认购买请加 --yes；这条是花钱操作，不会自动确认")
+                r = do_buy_item(client, cfg, args.item_id, confirm=False, quantity=qty)
+                cost = r.get("cost")
+                if cost is None:
+                    cost = r.get("price")
+                price_txt = ("%s %s" % (fmt_money(cost), r.get("currency") or "")) if cost is not None else "?"
+                if qty > 1 and r.get("price") is not None:
+                    price_txt += "（%s × %d）" % (fmt_money(r["price"]), qty)
+                say("要买的是：%s · 数量 %d · 价格 %s" % (
+                    r.get("item") or ("商品 %s" % args.item_id), qty, price_txt))
+                if r.get("available") is False:
+                    say("当前不可购买：已售罄或已下架")
+                elif r.get("balance_ok") is False:
+                    say(str(r.get("message") or "余额不足"))
+                else:
+                    say("确认购买请加 --yes；会先加入购物车，再到付款台提交购买并从余额扣款")
                 return 1
-            r = spin("购买商品 #%s …" % args.item_id, lambda: do_buy_item(client, cfg, args.item_id, confirm=True))
+            r = spin("购买商品 #%s …" % args.item_id,
+                     lambda: do_buy_item(client, cfg, args.item_id, confirm=True, quantity=qty))
             client.sync_cookies()
             if args.json:
                 say(json.dumps(r, ensure_ascii=False, indent=2))
@@ -8589,9 +9270,11 @@ def main():
     p_vp.add_argument("--json", action="store_true", help="输出 JSON")
     p_vp.set_defaults(func=cmd_vip)
 
-    p_sh = sub.add_parser("shop", help="工具商店：list / inventory / buy <id>")
-    p_sh.add_argument("action", nargs="?", default="list", choices=["list", "inventory", "buy"])
+    p_sh = sub.add_parser("shop", help="工具商店：list / inventory / cart / buy <id> / clear")
+    p_sh.add_argument("action", nargs="?", default="list",
+                      choices=["list", "inventory", "cart", "buy", "clear"])
     p_sh.add_argument("item_id", nargs="?", type=int, help="buy 时的商品 ID")
+    p_sh.add_argument("--quantity", type=int, default=1, help="buy 时买几个（默认 1）")
     p_sh.add_argument("--yes", action="store_true", help="确认购买（会花货币）")
     p_sh.add_argument("--json", action="store_true", help="输出 JSON")
     p_sh.set_defaults(func=cmd_shop)

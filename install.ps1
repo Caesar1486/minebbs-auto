@@ -80,7 +80,9 @@ Write-Ok "Python $PyVer（$PyExe $($PyPre -join ' ')）"
 $MirrorTag = $MirrorTagFallback
 try {
     $meta = Invoke-RestMethod -Uri "https://data.jsdelivr.com/v1/packages/gh/$Repo" -TimeoutSec 8
-    $vers = @($meta.versions | ForEach-Object { [string]$_.version } | Where-Object { $_ -match '^\d+\.\d+\.\d+$' })
+    $vers = @($meta.versions | ForEach-Object { [string]$_.version })
+    $vers += $MirrorTagFallback.TrimStart("v")
+    $vers = @($vers | Where-Object { $_ -match '^\d+\.\d+\.\d+$' })
     if ($vers.Count -gt 0) {
         $latest = $vers | Sort-Object { [version]$_ } | Select-Object -Last 1
         $MirrorTag = "v$latest"

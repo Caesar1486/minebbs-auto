@@ -440,14 +440,20 @@ fetch_show() {  # 带进度下载：fetch_show URL DEST 文件名；成功返回
 
 MIRROR_TAG=""
 if [ -n "$PY" ] && command -v "$PY" >/dev/null 2>&1; then
-    MIRROR_TAG="$("$PY" - "$REPO" <<'PYEOF' 2>/dev/null || true
+    MIRROR_TAG="$("$PY" - "$REPO" "$MIRROR_TAG_FALLBACK" <<'PYEOF' 2>/dev/null || true
 import json, re, sys, urllib.request
 try:
-    url = "https://data.jsdelivr.com/v1/packages/gh/" + sys.argv[1]
-    req = urllib.request.Request(url, headers={"User-Agent": "minebbs-auto-installer"})
-    with urllib.request.urlopen(req, timeout=6) as r:
-        data = json.loads(r.read(300000).decode("utf-8"))
+    data = {}
+    try:
+        url = "https://data.jsdelivr.com/v1/packages/gh/" + sys.argv[1]
+        req = urllib.request.Request(url, headers={"User-Agent": "minebbs-auto-installer"})
+        with urllib.request.urlopen(req, timeout=6) as r:
+            data = json.loads(r.read(300000).decode("utf-8"))
+    except Exception:
+        pass
     versions = [str(x.get("version") or "") for x in (data.get("versions") or []) if isinstance(x, dict)]
+    # 元数据有延迟时仍不能低于脚本内置的当前版本
+    versions.append(sys.argv[2].lstrip("v"))
     versions = [v for v in versions if re.match(r"^\d+\.\d+\.\d+$", v)]
     if versions:
         print("v" + max(versions, key=lambda v: tuple(int(n) for n in v.split(".")[:3])))

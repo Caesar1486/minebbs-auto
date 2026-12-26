@@ -5,7 +5,7 @@
     python3 tests/ui_v2612_test.py
 
 1. 社区页 20 个资源可 ↑↓ 逐行选择并自动滚动，末尾资源可见、首项滚出；
-2. 排行页 ↑↓ 换榜不发网络请求，m 才翻页查我的排名；
+2. 排行页数字 + 回车换榜不发首页请求，↑↓ 只滚动排名，m 才翻页查我的排名；
 3. 进入账户中心时复用主面板刚拉过的数据，按 r 才强制全量刷新；
 4. 页面加载忙时按方向键不出现 ^[[B 回显，按键按顺序被消费；
 5. 慢速分段方向键（ESC / [ / B 各隔 0.30 秒）仍识别为 down。
@@ -156,17 +156,17 @@ ma.fetch_community = lambda cli, cfg: copy.deepcopy(_comm)
     check(all(w <= 44 for w, _ in bad), "社区滚动后框线超宽")
     print("[1] 社区长列表滚动：rc=%s，末尾可见=%s" % (rc, "资源 20" in scr))
 
-    # 2a) 排行 ↓ 换榜不发请求
-    raw, rc = ac.run_pty(ac.build_code(["5", "down", "q"]), 32, 48, timeout=15)
+    # 2a) 排行数字 + 回车换榜不发首页请求（完整排名走独立缓存）
+    raw, rc = ac.run_pty(ac.build_code(["5", "3", "enter", "q"]), 32, 48, timeout=15)
     scr = screen_from(raw, 32, 48)
     st = stats_from(raw)
     check(rc == 0 and "Traceback" not in raw, "排行换榜异常")
-    check("发帖榜" in scr, "↓ 没换到发帖榜")
-    check(st.get("rank") == 1, "换榜应不请求网络，实际 fetch_leaderboard %s 次" % st.get("rank"))
-    print("[2a] 排行 ↑↓ 本地换榜：rank_calls=%s" % st.get("rank"))
+    check("发帖榜" in scr, "数字 3 + 回车没换到发帖榜")
+    check(st.get("rank") == 1, "换榜应读榜单缓存，实际 fetch_leaderboard %s 次" % st.get("rank"))
+    print("[2a] 排行数字 + 回车换榜：rank_calls=%s" % st.get("rank"))
 
-    # 2b) 按 m 才翻页查我的排名
-    raw, rc = ac.run_pty(ac.build_code(["5", "down", "m", "q"]), 32, 48, timeout=15)
+    # 2b) 切到发帖榜后按 m 才翻页查我的排名
+    raw, rc = ac.run_pty(ac.build_code(["5", "3", "enter", "m", "q"]), 32, 48, timeout=15)
     scr = screen_from(raw, 32, 48)
     st = stats_from(raw)
     check(rc == 0 and "Traceback" not in raw, "m 查排名异常")

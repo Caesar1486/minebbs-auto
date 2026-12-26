@@ -8,7 +8,7 @@
 2. 在排行页按数字只进入待选状态，不会切走分页，也不会立刻换榜；
 3. 数字 + 回车按缓存换榜，不发网络请求，回车后待选状态清除；
 4. 无效序号只提示，不改变待选状态；无待选时回车仍返回主菜单；
-5. ↑↓ 立即换榜并清除待选状态。
+5. ↑↓ 只滚动当前榜排名并清除待选状态，不切走分页、不换榜。
 """
 import os
 import re
@@ -84,13 +84,15 @@ def main():
           "无待选时回车应返回主菜单")
     print("[4] 无效序号提示与无待选回车返回：ok")
 
-    # 5) ↑↓ 立即换榜并清除待选
+    # 5) ↑↓ 只滚动排名并清除待选，不换榜
     scr, raw, rc, st = _run(["5", "2", "down", "q"], extra=TWO_BOARDS)
-    check(rc == 0 and "Traceback" not in raw, "↑↓ 换榜异常")
-    check("已切到：发帖榜" in scr, "↓ 未立即切到发帖榜")
-    check("已选第 2 个" not in scr, "↑↓ 换榜后未清除待选提示")
-    check(st.get("rank") == 1, "↑↓ 换榜不应请求网络，实际 %s" % st.get("rank"))
-    print("[5] ↓ 立即换榜并清待选：rank_calls=%s" % st.get("rank"))
+    check(rc == 0 and "Traceback" not in raw, "↑↓ 滚动异常")
+    check("已选第 2 个" not in scr, "↑↓ 滚动后未清除待选提示")
+    check("榜单 1/2 · 金粒榜" in scr and "● 1. 金粒榜 (brcb) · 当前" in scr,
+          "↓ 不应切到发帖榜")
+    check("第 2 名 · 忧渊(老婆控)" in scr, "↓ 未选中当前榜第 2 名")
+    check(st.get("rank") == 1, "↓ 滚动不应请求榜单首页，实际 %s" % st.get("rank"))
+    print("[5] ↓ 滚动排名并清待选：rank_calls=%s" % st.get("rank"))
 
     if failures:
         print("✗ v2.6.13 排行榜 UI 测试失败：")

@@ -8,7 +8,7 @@
 2. 48x40 终端下随机敲 300 次键（切页/刷新/换榜/乱按）不崩、没有 Traceback、能退出；
 3. 40x24 小终端：每个框线行宽度不超过终端列数（不折行、不撑破边框）；
 4. 总览页自动刷新：live_refresh_seconds=1.2 秒，跑 3.5 秒应刷新 2~4 次；
-5. 账户中心动作键：v 开关自动续费（要二次确认）、c 导出 CSV、↓ 换榜、
+5. 账户中心动作键：v 开关自动续费（要二次确认）、c 导出 CSV、数字 + 回车换榜、
    b 买商品（确认 + 调用 do_buy_item）、d 存银行 都能走通。
 """
 import json
@@ -266,14 +266,14 @@ ma.read_key = _tick_key
     check("Traceback" not in raw, "自动刷新出现 Traceback")
     print("[4] 自动刷新 live=1.2s / 3.5s：home_calls=%s rc=%s" % (home_calls, rc))
 
-    # 5) 动作键：v 开关自动续费、c 导出、↓ 换榜、d 存银行、b 买商品
+    # 5) 动作键：v 开关自动续费、c 导出、数字 + 回车换榜、d 存银行、b 买商品
     #    ask_yn 被 patch 成 True，input 给 "17" / "y"
     extra = r'''
 ma.ask_yn = lambda prompt, default=True: True
 app._pause = lambda: None
 '''
     raw, rc = run_pty(build_code(
-        ["3", "v", "v", "2", "c", "5", "down", "home", "d", "6", "b", "q"],
+        ["3", "v", "v", "2", "c", "5", "3", "enter", "home", "d", "6", "b", "q"],
         extra=extra, answers=["17", "y"]), 36, 48, timeout=20)
     scr = screen_from(raw, 36, 48)
     m = re.search(r"STATS=(\{.*?\})", raw)
@@ -286,7 +286,7 @@ app._pause = lambda: None
     check(stats.get("buy") == [[17, False], [17, True]],
           "b 买商品应先只读核对再确认购买 17，实际 %s" % stats.get("buy"))
     plain_raw = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", raw)
-    check("发帖榜" in plain_raw, "↓ 应切到第二张榜（发帖榜）")
+    check("发帖榜" in plain_raw, "数字 3 + 回车应切到发帖榜")
     print("[5] 动作键：saved=%s export=%s deposit=%s buy=%s rc=%s" % (
         stats.get("saved"), stats.get("export"), stats.get("deposit"),
         stats.get("buy"), rc))

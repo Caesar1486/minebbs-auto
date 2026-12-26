@@ -131,10 +131,10 @@ ma.do_buy_item = _ma_real.do_buy_item
 ROUTES["/tool-shop/"] = (200, %r)
 ROUTES["/tool-shop/17/"] = (200, %r)
 _orig_buy = ma.do_buy_item
-def _wrap_buy(client, cfg, sid, confirm=False):
+def _wrap_buy(client, cfg, sid, confirm=False, quantity=1):
     if confirm:
         STATS["confirmed"] = STATS.get("confirmed", 0) + 1
-    return _orig_buy(client, cfg, sid, confirm=confirm)
+    return _orig_buy(client, cfg, sid, confirm=confirm, quantity=quantity)
 ma.do_buy_item = _wrap_buy
 STATS["confirmed"] = 0
 def _ask4(prompt, default=True):

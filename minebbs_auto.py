@@ -59,7 +59,7 @@ import urllib.parse
 import urllib.request
 from datetime import datetime, timedelta
 
-VERSION = "2.6.7"
+VERSION = "2.6.8"
 BASE = "https://www.minebbs.com"
 
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -3331,6 +3331,23 @@ def _xf_response_error(text):
     return ""
 
 
+def parse_shop_buy_input(raw):
+    """解析商店页购买输入，返回 `(商品 ID, 数量)`；格式不合法返回 None。
+
+    支持 `17`（数量 1）以及 `17x2`、`17*2`、`17×2`、`17 2`（数量 2）。
+    商品 ID 和数量都必须是正整数；数量为 0、负数或带其它文字都视为不合法。
+    """
+    s = str(raw or "").strip()
+    m = re.match(r'^(\d+)(?:(?:\s*[xX*×]\s*|\s+)(\d+))?$', s)
+    if not m:
+        return None
+    sid = int(m.group(1))
+    qty = int(m.group(2)) if m.group(2) else 1
+    if sid <= 0 or qty <= 0:
+        return None
+    return sid, qty
+
+
 def do_buy_item(client, cfg, item_id, confirm=False, quantity=1):
     """购买一个工具商店商品，走真实流程：详情预检 → 加购 → 付款台结算 → 核验。
 
@@ -6579,7 +6596,7 @@ class App:
             if not gl:
                 gl = [dim("（没解析到在售商品）")]
             secs.append(("在售商品（前 10 个）", gl))
-            secs.append(("提示", [dim(cut("b 买商品会花货币并二次确认；售罄/下架不能买。")),
+            secs.append(("提示", [dim(cut("b 买 17 或 17x2；x 清购物车；售罄/下架不能买。")),
                                 dim(cut("常买：17 金粒顶贴卡 100 金粒；9 蓝高亮卡 500 金粒。")),
                                 dim(cut("自动顶贴/高亮在偏好设置里另有开关，默认关闭。"))]))
             return secs
@@ -6600,7 +6617,7 @@ class App:
                 "vip": vip_full,
                 "community": "←→/1-6 切页 · r 刷新 · q 返回",
                 "rank": "←→/1-6 切页 · ↑↓ 换榜 · r 刷新 · q 返回",
-                "shop": "←→/1-6 切页 · b 买商品 · r 刷新 · q 返回",
+                "shop": "←→/1-6 切页 · b 买商品 · x 清购物车 · r 刷新 · q 返回",
             }[tab]
             short = {
                 "overview": "←→ 切页 · d 存钱 · w 取款 · r 刷新 · q 返回",
@@ -6608,7 +6625,7 @@ class App:
                 "vip": vip_short,
                 "community": "←→ 切页 · r 刷新 · q 返回",
                 "rank": "←→ 切页 · ↑↓ 换榜 · r 刷新 · q 返回",
-                "shop": "←→ 切页 · b 买商品 · r 刷新 · q 返回",
+                "shop": "←→ 切页 · b 买 · x 清车 · r 刷新 · q 返回",
             }[tab]
             return full if dw(full) <= cols - 2 else short
 
@@ -6910,13 +6927,41 @@ class App:
                 meta["rank_key"] = rank_keys[idx]
                 refresh_current(False)
                 continue
-            if cur == "shop" and key == "b":
-                raw = ask("要买的商品 ID（如 17 金粒顶贴卡 / 9 蓝高亮卡，留空取消）：")
-                if not raw or not raw.isdigit():
-                    if raw:
-                        meta["note"] = "商品 ID 要是数字"
+            if cur == "shop" and key == "x":
+                # 清空购物车：先读当前件数，确认后调用 remove_cart_items()，
+                # 成功后刷新商店分页数据；用户取消时不发任何请求。
+                cart_data = meta.get("cart") or {}
+                cart_items = cart_data.get("items") or []
+                if not cart_items:
+                    meta["note"] = "购物车已经是空的"
                     continue
-                sid = int(raw)
+                n = cart_data.get("count") or len(cart_items)
+                if not ask_yn("确认清空购物车里的 %d 件商品？" % n, False):
+                    continue
+                try:
+                    r = spin("清空购物车 …", lambda: remove_cart_items(self.client, None))
+                    meta["note"] = ("清空购物车：" if r.get("ok") else "清空购物车失败：") + str(r.get("message") or "")
+                    try:
+                        self.client.sync_cookies()
+                    except Exception:
+                        pass
+                except WafBlocked:
+                    self.err = "waf"
+                    exit_if_auth()
+                    return
+                except Exception as e:  # noqa
+                    meta["note"] = "清空购物车出错：" + str(e)[:50]
+                refresh_current(False)
+                continue
+            if cur == "shop" and key == "b":
+                # 接受「17」或「17x2」；留空直接取消，不调用购买函数。
+                raw = ask("要买的商品 ID 或 数量（如 17 或 17x2，留空取消）：")
+                parsed = parse_shop_buy_input(raw)
+                if parsed is None:
+                    if raw:
+                        meta["note"] = "输入格式：商品 ID，或 商品IDx数量（如 17x2）"
+                    continue
+                sid, qty = parsed
                 item = next((x for x in (meta.get("shop") or []) if x.get("id") == sid), None)
                 if item is None:
                     meta["note"] = "没有编号为 %d 的商品（按 r 刷新列表）" % sid
@@ -6925,11 +6970,11 @@ class App:
                     meta["note"] = "%s 当前%s，不能购买" % (
                         item.get("title") or ("商品 #%d" % sid), item.get("status") or "不可购买")
                     continue
-                # 先只读拉一次详情页：拿准确价格、可购买用户组、钱包余额；
-                # 余额不足直接拦下，权限限制写进确认提示，避免提交后才报错。
+                # 只读预检：拿准确价格、可购买用户组、限购和钱包余额，并按
+                # 数量计算总价；余额不足时直接拦下，不进入确认。
                 try:
                     pre = spin("读取商品信息 …",
-                               lambda: do_buy_item(self.client, self.cfg, sid, confirm=False))
+                               lambda: do_buy_item(self.client, self.cfg, sid, confirm=False, quantity=qty))
                 except WafBlocked:
                     self.err = "waf"
                     exit_if_auth()
@@ -6946,19 +6991,28 @@ class App:
                     continue
                 price = pre.get("price") if pre.get("price") is not None else item.get("price")
                 currency = pre.get("currency") or item.get("currency") or ""
-                desc = "%s，价格约 %s %s" % (
-                    pre.get("item") or item["title"], fmt_money(price), currency)
+                total = pre.get("cost")
+                if total is None and price is not None:
+                    total = price * qty
+                name = pre.get("item") or item["title"]
+                if qty > 1:
+                    desc = "%s × %d，总价约 %s %s" % (name, qty, fmt_money(total), currency)
+                else:
+                    desc = "%s，价格约 %s %s" % (name, fmt_money(price), currency)
                 warn = ""
                 group = str(pre.get("group") or "").strip()
                 if group and group not in ("无限制", "不限"):
-                    warn = "（注意：该道具仅限「%s」购买）" % group
+                    warn += "（注意：该道具仅限「%s」购买）" % group
+                limit = str(pre.get("limit") or "").strip()
+                if limit:
+                    warn += "（限购：%s）" % limit
                 # 确认前只展示预检信息；用户取消时不进入加购和结算。
                 if not ask_yn("确认购买 %s%s？（将加入购物车并结算，钱会直接扣，买错不退）" % (desc, warn), False):
                     continue
                 try:
                     # confirm=True 会重新读取最新详情页和付款台再提交，避免沿用
                     # 预检阶段的旧余额 / 旧购物车状态；成功后刷新 Cookie 和当前页。
-                    br = spin("提交购买 …", lambda: do_buy_item(self.client, self.cfg, sid, confirm=True))
+                    br = spin("提交购买 …", lambda: do_buy_item(self.client, self.cfg, sid, confirm=True, quantity=qty))
                     meta["note"] = ("购买成功：" if br.get("ok") else "没买成：") + str(br.get("message") or "")
                     try:
                         self.client.sync_cookies()
@@ -8525,7 +8579,15 @@ def cmd_shop(args):
             if not args.item_id:
                 say("用 shop buy <商品ID> [--quantity N] --yes")
                 return 1
-            qty = max(1, int(getattr(args, "quantity", 1) or 1))
+            raw_qty = getattr(args, "quantity", 1)
+            try:
+                qty = int(raw_qty if raw_qty is not None else 1)
+            except (TypeError, ValueError):
+                say("✗ 数量要是正整数")
+                return 1
+            if qty < 1:
+                say("✗ 数量要大于等于 1")
+                return 1
             # 不带 --yes 只做预检：输出商品名、数量、总价，以及不可售或余额不足
             # 的原因；不打开购买页、不提交任何 POST，统一返回 1 提醒需要确认。
             if not args.yes:
@@ -8543,6 +8605,12 @@ def cmd_shop(args):
                 elif r.get("balance_ok") is False:
                     say(str(r.get("message") or "余额不足"))
                 else:
+                    group = str(r.get("group") or "").strip()
+                    if group and group not in ("无限制", "不限"):
+                        say("注意：该道具仅限「%s」购买，无权限时结算会失败" % group)
+                    limit = str(r.get("limit") or "").strip()
+                    if limit:
+                        say("限购：" + limit)
                     say("确认购买请加 --yes；会先加入购物车，再到付款台提交购买并从余额扣款")
                 return 1
             # 带 --yes 才执行真实购买；do_buy_item 内部按「详情 → 加购 →

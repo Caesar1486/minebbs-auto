@@ -18,7 +18,7 @@ $RawBase = "https://raw.githubusercontent.com/$Repo/main"
 $RelBase = "https://github.com/$Repo/releases/latest/download"
 # jsDelivr 多节点兜底。具体版本标签在检查完 Python 后解析：优先取 jsDelivr
 # 元数据里的最新版本（精确标签 @vX.Y.Z），取不到才用兜底版本。
-$MirrorTagFallback = "v2.6.7"
+$MirrorTagFallback = "v2.6.8"
 $MirrorHosts = @("fastly.jsdelivr.net", "testingcf.jsdelivr.net", "gcore.jsdelivr.net", "cdn.jsdelivr.net")
 $MirrorBases = @()
 $Files = @("minebbs_auto.py", "config.example.json", "config.schema.json")

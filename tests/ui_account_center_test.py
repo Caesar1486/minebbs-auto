@@ -132,7 +132,7 @@ def _do_deposit(client, cfg, force=False):
     return {"deposited": 10.0, "deposit_after": 4977.0, "wallet_after": 186.92, "rate": 0.05}
 
 ma.do_deposit = _do_deposit
-ma.do_buy_item = lambda client, cfg, item_id, confirm=False: (
+ma.do_buy_item = lambda client, cfg, item_id, confirm=False, quantity=1: (
     STATS["buy"].append([int(item_id), bool(confirm)]) or
     {"ok": True, "message": "购买成功", "item": "金粒顶贴卡", "price": 100, "currency": "金粒"})
 ma.export_ledger_csv = lambda rows, cfg, path=None: (

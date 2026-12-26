@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """不联网的单元测试：python3 -m unittest discover -s tests -v"""
+import copy
+import http.server
 import os
 import sys
+import threading
 import time
 import unittest
 from datetime import datetime, timedelta
@@ -529,6 +532,125 @@ class TestConfig(unittest.TestCase):
         jsonschema.validate(ex, schema)
         jsonschema.validate({"$schema": "./config.schema.json", "bank": {"deposit_reserve": 3},
                              "daemon": {"window_start": "08:00"}}, schema)
+
+
+class _EchoHandler(http.server.BaseHTTPRequestHandler):
+    """本地测试用小服务器：回显请求、发 Cookie、重定向、返回 468。"""
+
+    def log_message(self, *args):
+        """测试时不往终端打访问日志。"""
+        pass
+
+    def _send(self, code, body, extra=None):
+        """发一个 UTF-8 文本响应，extra 是额外响应头列表。"""
+        data = body.encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(data)))
+        for k, v in (extra or []):
+            self.send_header(k, v)
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_GET(self):
+        """按路径给不同响应。"""
+        if self.path == "/setcookie":
+            self._send(200, "set", [("Set-Cookie", "sid=abc; Path=/")])
+        elif self.path == "/redirect":
+            self._send(302, "go", [("Location", "/hello")])
+        elif self.path == "/waf":
+            self._send(468, "<div class=\"slg-title\">challenge</div>")
+        elif self.path == "/echo":
+            self._send(200, "|".join([
+                self.headers.get("Cookie", ""),
+                self.headers.get("User-Agent", ""),
+                self.headers.get("X-Test", ""),
+            ]))
+        else:
+            self._send(200, "hello")
+
+    def do_POST(self):
+        """回显 POST 正文和 Content-Type。"""
+        n = int(self.headers.get("Content-Length") or 0)
+        raw = self.rfile.read(n).decode("utf-8")
+        self._send(200, raw + "|" + self.headers.get("Content-Type", ""))
+
+
+class TestUrllibBackend(unittest.TestCase):
+    """标准库 urllib 会话：不装 requests 也能跑。"""
+
+    @classmethod
+    def setUpClass(cls):
+        """起一个本地 HTTP 服务。"""
+        cls.srv = http.server.HTTPServer(("127.0.0.1", 0), _EchoHandler)
+        cls.base = "http://127.0.0.1:%d" % cls.srv.server_address[1]
+        cls.thread = threading.Thread(target=cls.srv.serve_forever)
+        cls.thread.daemon = True
+        cls.thread.start()
+
+    @classmethod
+    def tearDownClass(cls):
+        """关掉本地服务。"""
+        cls.srv.shutdown()
+        cls.srv.server_close()
+        cls.thread.join(timeout=5)
+
+    def test_get_and_headers(self):
+        """GET 返回正文，自定义 UA 和请求头都会带过去。"""
+        s = ma._UrllibSession()
+        s.headers.update({"User-Agent": "UA-test"})
+        r = s.request("GET", self.base + "/echo", headers={"X-Test": "1"}, timeout=5)
+        self.assertEqual(r.status_code, 200)
+        parts = r.text.split("|")
+        self.assertEqual(parts[1], "UA-test")
+        self.assertEqual(parts[2], "1")
+
+    def test_cookie_set_and_sent(self):
+        """手动写入的 Cookie 会随请求发出；服务端 Set-Cookie 也会被记住。"""
+        s = ma._UrllibSession()
+        s.cookies.set("xf_user", "42", domain="127.0.0.1", path="/")
+        r = s.request("GET", self.base + "/echo", timeout=5)
+        self.assertIn("xf_user=42", r.text)
+        s.request("GET", self.base + "/setcookie", timeout=5)
+        names = {c.name: c.value for c in s.cookies}
+        self.assertEqual(names.get("sid"), "abc")
+        r2 = s.request("GET", self.base + "/echo", timeout=5)
+        self.assertIn("sid=abc", r2.text)
+
+    def test_redirect_followed(self):
+        """302 自动跟随到目标页。"""
+        s = ma._UrllibSession()
+        r = s.request("GET", self.base + "/redirect", timeout=5)
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.text, "hello")
+
+    def test_http_error_status_returned(self):
+        """非 2xx（含 WAF 的 468）当普通响应返回，不抛异常。"""
+        s = ma._UrllibSession()
+        r = s.request("GET", self.base + "/waf", timeout=5)
+        self.assertEqual(r.status_code, 468)
+        self.assertIn("slg-title", r.text)
+
+    def test_post_form_encoded(self):
+        """POST 字典会按表单编码，并带上 Content-Type。"""
+        s = ma._UrllibSession()
+        r = s.request("POST", self.base + "/echo", data={"a": "1", "b": "中文"}, timeout=5)
+        self.assertIn("a=1&b=%E4%B8%AD%E6%96%87", r.text)
+        self.assertIn("application/x-www-form-urlencoded", r.text)
+
+    def test_minebbs_client_uses_urllib_without_requests(self):
+        """MINEBBS_HTTP=urllib 时客户端走标准库会话。"""
+        old = os.environ.get("MINEBBS_HTTP")
+        os.environ["MINEBBS_HTTP"] = "urllib"
+        try:
+            client = ma.MineBBS(copy.deepcopy(ma.DEFAULT_CONFIG))
+            self.assertEqual(client.backend, "urllib")
+            self.assertIsInstance(client.s, ma._UrllibSession)
+        finally:
+            if old is None:
+                os.environ.pop("MINEBBS_HTTP", None)
+            else:
+                os.environ["MINEBBS_HTTP"] = old
 
 
 if __name__ == "__main__":

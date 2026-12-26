@@ -25,20 +25,19 @@ MineBBS 金粒管家 · minebbs_auto.py
     python3 minebbs_auto.py daemon stop    # 停止
     python3 minebbs_auto.py daemon status  # 看状态
     python3 minebbs_auto.py cookie "xf_user=...; xf_session=..."
-    python3 minebbs_auto.py doctor         # 环境自检（含依赖自动安装）
+    python3 minebbs_auto.py doctor         # 环境自检
     python3 minebbs_auto.py config         # 查看当前生效配置和每项说明
 
 所有参数都在 config.json 里（结构见 config.schema.json / docs/配置说明.md），
 改完存盘即生效；config.json 没写的键自动用 DEFAULT_CONFIG 里的默认值。
 
-依赖：Python 3.8+，第三方只有 requests，缺了会自动 pip install。
+环境：Python 3.6+ 即可，不依赖任何第三方包（装了 requests 会自动用，没装走标准库 urllib）。
 """
-
-from __future__ import annotations
 
 import argparse
 import copy
 import getpass
+import http.cookiejar
 import json
 import os
 import random
@@ -50,9 +49,12 @@ import sys
 import threading
 import time
 import unicodedata
+import urllib.error
+import urllib.parse
+import urllib.request
 from datetime import datetime, timedelta
 
-VERSION = "2.2.0"
+VERSION = "2.3.0"
 BASE = "https://www.minebbs.com"
 
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -71,6 +73,23 @@ DEFAULT_UA = (
 # ---------------------------------------------------------------------------
 # 颜色 / 宽度 / 盒子
 # ---------------------------------------------------------------------------
+
+def _enable_windows_ansi():
+    """Windows 10 控制台默认不认 ANSI 颜色，打开 VT 处理；其他系统什么都不做。"""
+    if os.name != "nt":
+        return
+    try:
+        import ctypes
+        kernel32 = ctypes.windll.kernel32
+        handle = kernel32.GetStdHandle(-11)  # STD_OUTPUT_HANDLE
+        mode = ctypes.c_ulong()
+        if kernel32.GetConsoleMode(handle, ctypes.byref(mode)):
+            kernel32.SetConsoleMode(handle, mode.value | 0x0004)  # ENABLE_VIRTUAL_TERMINAL_PROCESSING
+    except Exception:
+        pass
+
+
+_enable_windows_ansi()
 
 COLOR = sys.stdout.isatty() and os.environ.get("NO_COLOR") is None
 
@@ -382,14 +401,6 @@ DEFAULT_CONFIG = {
         "history_max_lines": 5000,     # history.jsonl 最多保留多少行，0 = 不限
     },
 
-    # ── 依赖安装 ──────────────────────────────────────────────────────
-    "install": {
-        "mirrors": [                   # 缺依赖时依次尝试的 pip 镜像
-            "https://pypi.tuna.tsinghua.edu.cn/simple",
-            "https://mirrors.aliyun.com/pypi/simple/",
-            "https://pypi.mirrors.ustc.edu.cn/simple/",
-        ],
-    },
 }
 
 # 每个配置项的说明（`config` 子命令用来打印批注版）。
@@ -467,7 +478,6 @@ CONFIG_NOTES = {
     "ui.log_lines": "「看完整日志」显示几行",
     "logging.max_bytes": "daemon.log 超过多少字节轮转成 .1（默认 2MB）",
     "logging.history_max_lines": "history.jsonl 最多保留多少行，0 = 不限",
-    "install.mirrors": "缺依赖时依次尝试的 pip 镜像地址",
 }
 
 # 运行时全局参数：给那些没有 cfg 参数的函数（human_pause / typing_time /
@@ -648,88 +658,88 @@ def load_history(n=5):
 
 
 # ---------------------------------------------------------------------------
-# 依赖自检 / 自动安装
+# HTTP 后端 / 环境自检
 # ---------------------------------------------------------------------------
 
-_requests_mod = None
-
-
-def _run_cmd(cmd, timeout=600):
-    """跑一条子命令，合并 stdout/stderr 返回 (returncode, 文本)。"""
-    try:
-        p = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=timeout)
-        return p.returncode, p.stdout.decode("utf-8", "ignore")
-    except Exception as e:  # noqa
-        return 1, str(e)
-
-
-def _have_pip():
-    """当前解释器有没有可用的 pip。"""
-    rc, _ = _run_cmd([sys.executable, "-m", "pip", "--version"], timeout=30)
-    return rc == 0
-
-
-def _pip_install(pkg):
-    """尝试用各种姿势装 pkg。返回 (ok, 输出)。
-
-    顺序：默认源 → config.install.mirrors 里的镜像（清华 / 阿里 / 中科大）→ 不带 --user 兜底。
-    没有 pip 时先 ensurepip，Termux 下退到 `pkg install python-pip`。
-    """
-    logs = []
-    if not _have_pip():
-        rc, out = _run_cmd([sys.executable, "-m", "ensurepip", "--upgrade"], timeout=300)
-        logs.append(out)
-    if not _have_pip() and os.environ.get("TERMUX_VERSION"):
-        rc, out = _run_cmd(["pkg", "install", "-y", "python-pip"], timeout=600)
-        logs.append(out)
-    if _have_pip():
-        tries = [[sys.executable, "-m", "pip", "install", "--user", "-q", pkg]]
-        try:
-            mirrors = list((load_config().get("install") or {}).get("mirrors") or [])
-        except Exception:
-            mirrors = []
-        for mirror in mirrors:
-            tries.append([sys.executable, "-m", "pip", "install", "--user", "-q", pkg,
-                          "-i", str(mirror)])
-        tries.append([sys.executable, "-m", "pip", "install", "-q", pkg])
-        for cmd in tries:
-            rc, out = _run_cmd(cmd, timeout=600)
-            logs.append(out)
-            if rc == 0:
-                return True, "\n".join(logs)
-    return False, "\n".join(logs)
-
-
 def load_requests():
-    """拿 requests；没装就自动装。"""
-    global _requests_mod
-    if _requests_mod is not None:
-        return _requests_mod
+    """返回 requests 模块；没装（或 MINEBBS_HTTP=urllib）时返回 None，改用内置 urllib 实现。"""
+    if (os.environ.get("MINEBBS_HTTP") or "").strip().lower() == "urllib":
+        return None
     try:
         import requests  # noqa
-        _requests_mod = requests
         return requests
     except ImportError:
-        pass
-    say("  ⏳ 检测到缺少依赖 requests，正在自动安装 …")
-    ok, log = _pip_install("requests")
-    if not ok:
-        raise RuntimeError(
-            "缺少 requests，自动安装失败。\n"
-            + log.strip()[-500:] +
-            "\n可以手动跑：python3 -m pip install requests"
+        return None
+
+
+class _UrllibCookies:
+    """给 _UrllibSession 用的 cookie 集合，接口对齐 requests 的 cookies（set / 迭代）。"""
+
+    def __init__(self, jar):
+        """包一层 http.cookiejar.CookieJar。"""
+        self._jar = jar
+
+    def set(self, name, value, domain="", path="/"):
+        """写入一条会话 cookie；服务端 Set-Cookie 会覆盖同一条。"""
+        cookie = http.cookiejar.Cookie(
+            version=0, name=name, value=value, port=None, port_specified=False,
+            domain=domain or "", domain_specified=bool(domain),
+            domain_initial_dot=str(domain).startswith("."), path=path or "/",
+            path_specified=True, secure=False, expires=None, discard=True,
+            comment=None, comment_url=None, rest={}, rfc2109=False,
         )
-    try:
-        import site
-        site.addsitedir(site.getusersitepackages())
-    except Exception:
-        pass
-    import importlib
-    importlib.invalidate_caches()
-    import requests  # noqa
-    _requests_mod = requests
-    say("  ✓ requests 装好了")
-    return requests
+        self._jar.set_cookie(cookie)
+
+    def __iter__(self):
+        """按加入顺序迭代 cookie（元素有 name / value 属性）。"""
+        return iter(list(self._jar))
+
+
+class _UrllibResponse:
+    """_UrllibSession 的返回值，只保留调用方用到的 status_code 和 text。"""
+
+    def __init__(self, status_code, text):
+        """记下状态码和解码后的正文。"""
+        self.status_code = status_code
+        self.text = text
+
+
+class _UrllibSession:
+    """没装 requests 时顶上的标准库会话：Cookie、重定向、POST 表单、非 2xx 状态码都照常处理。"""
+
+    def __init__(self):
+        """建 CookieJar 与 opener，暴露和 requests.Session 一样的 headers / cookies。"""
+        self.headers = {}
+        self._jar = http.cookiejar.CookieJar()
+        self.cookies = _UrllibCookies(self._jar)
+        self._opener = urllib.request.build_opener(
+            urllib.request.HTTPCookieProcessor(self._jar))
+
+    def request(self, method, url, data=None, headers=None, timeout=None, **kw):
+        """发请求返回 _UrllibResponse；HTTP 错误码（含 WAF 的 468）当普通响应返回。"""
+        h = dict(self.headers)
+        if headers:
+            h.update(headers)
+        body = None
+        if data is not None:
+            if isinstance(data, (dict, list)):
+                body = urllib.parse.urlencode(data).encode("utf-8")
+            elif isinstance(data, str):
+                body = data.encode("utf-8")
+            else:
+                body = data
+            h.setdefault("Content-Type", "application/x-www-form-urlencoded")
+        req = urllib.request.Request(url, data=body, headers=h, method=method)
+        try:
+            resp = self._opener.open(req, timeout=timeout)
+            raw = resp.read()
+            status = resp.getcode()
+            charset = resp.headers.get_content_charset() or "utf-8"
+        except urllib.error.HTTPError as e:
+            raw = e.read()
+            status = e.code
+            charset = (e.headers.get_content_charset() if e.headers else None) or "utf-8"
+        return _UrllibResponse(status, raw.decode(charset, "replace"))
 
 
 def env_report():
@@ -738,19 +748,18 @@ def env_report():
     ok = True
     v = sys.version_info
     lines.append(f"Python   {v.major}.{v.minor}.{v.micro}  ({sys.executable})")
-    if (v.major, v.minor) < (3, 8):
+    if (v.major, v.minor) < (3, 6):
         ok = False
-        lines.append("  ✗ 需要 Python 3.8+")
+        lines.append("  ✗ 需要 Python 3.6+")
     else:
         lines.append("  ✓ 版本够用")
     lines.append("终端     " + ("是（彩色界面）" if sys.stdout.isatty() else "否（纯文本模式）"))
     lines.append("平台     " + ("Termux" if os.environ.get("TERMUX_VERSION") else sys.platform))
-    try:
-        import requests  # noqa
-        lines.append(f"requests ✓ 已安装 {getattr(requests, '__version__', '')}")
-    except ImportError:
-        lines.append("requests ✗ 没装（首次运行会自动 pip install）")
-    lines.append("pip      " + ("✓ 可用" if _have_pip() else "✗ 不可用（会尝试 ensurepip）"))
+    rq = load_requests()
+    if rq is not None:
+        lines.append(f"HTTP     requests {getattr(rq, '__version__', '')}（已装，自动使用）")
+    else:
+        lines.append("HTTP     标准库 urllib（无需装任何包）")
     lines.append("目录     " + APP_DIR)
     cfg = load_config()
     lines.append("Cookie   " + ("已配置" if cfg.get("cookies") else "未配置（面板里选「更新 Cookie」）"))
@@ -775,13 +784,13 @@ def _num(s):
 
 
 class MineBBS:
-    """带 Cookie 的 requests 会话：统一限速，负责 WAF / 登录态判定和 Cookie 回写。
+    """带 Cookie 的 HTTP 会话（requests 或标准库 urllib）：统一限速，负责 WAF / 登录态判定和 Cookie 回写。
 
     http.timeout / http.pace_min / http.pace_max 从这里读，改配置即刻生效。
     """
 
     def __init__(self, cfg):
-        """从配置里取 UA / Cookie / http.* 参数，建一个 requests.Session。"""
+        """从配置里取 UA / Cookie / http.* 参数，建 HTTP 会话（有 requests 用它，没有用标准库）。"""
         rq = load_requests()
         self.cfg = cfg
         http = cfg.get("http") or {}
@@ -789,7 +798,12 @@ class MineBBS:
         self.pace_min = float(http.get("pace_min", 0.35) or 0)
         self.pace_max = float(http.get("pace_max", 1.2) or 0)
         self.ua = cfg.get("user_agent") or DEFAULT_UA
-        self.s = rq.Session()
+        if rq is not None:
+            self.s = rq.Session()
+            self.backend = "requests"
+        else:
+            self.s = _UrllibSession()
+            self.backend = "urllib"
         self.s.headers.update({
             "User-Agent": self.ua,
             "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
@@ -3411,18 +3425,12 @@ def cmd_daemon(args):
 
 
 def cmd_doctor(args):
-    """`doctor`：环境自检，默认缺 requests 时自动装。"""
+    """`doctor`：环境自检，返回 0 表示可以跑。"""
     ok, lines = env_report()
     say("环境自检")
     for l in lines:
         say("  " + l)
-    if not args.no_install:
-        try:
-            load_requests()
-            say("  ✓ 依赖齐全")
-        except Exception as e:  # noqa
-            say(f"  ✗ {e}")
-            ok = False
+    say("  ✓ 可以跑了" if ok else "  ✗ 按上面的提示处理后再试")
     return 0 if ok else 1
 
 
@@ -3479,10 +3487,19 @@ def cmd_config(args):
 
 def main():
     """命令行入口：解析子命令并分发；无子命令时进交互面板。"""
-    try:
-        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-    except Exception:
-        pass
+    if hasattr(sys.stdout, "reconfigure"):
+        try:
+            sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:
+            pass
+    elif os.name == "nt":
+        # Python 3.6 没有 reconfigure，重定向输出时包一层 UTF-8，免得中文和画框字符报编码错误
+        try:
+            import io
+            sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8",
+                                          errors="replace", line_buffering=True)
+        except Exception:
+            pass
 
     parser = argparse.ArgumentParser(
         prog="minebbs_auto.py",
@@ -3520,8 +3537,7 @@ def main():
                       choices=["start", "stop", "status", "run", "log"])
     p_dm.set_defaults(func=cmd_daemon)
 
-    p_doc = sub.add_parser("doctor", help="环境自检（含依赖自动安装）")
-    p_doc.add_argument("--no-install", action="store_true", help="只检查不安装")
+    p_doc = sub.add_parser("doctor", help="环境自检")
     p_doc.set_defaults(func=cmd_doctor)
 
     p_cfg = sub.add_parser("config", help="查看当前生效配置与每项说明")

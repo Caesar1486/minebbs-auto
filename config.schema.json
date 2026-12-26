@@ -736,33 +736,6 @@
         "max_bytes": 2097152,
         "history_max_lines": 5000
       }
-    },
-    "install": {
-      "type": "object",
-      "additionalProperties": true,
-      "properties": {
-        "mirrors": {
-          "type": "array",
-          "items": {
-            "type": "string",
-            "pattern": "^https?://"
-          },
-          "description": "缺依赖时依次尝试的 pip 镜像地址",
-          "default": [
-            "https://pypi.tuna.tsinghua.edu.cn/simple",
-            "https://mirrors.aliyun.com/pypi/simple/",
-            "https://pypi.mirrors.ustc.edu.cn/simple/"
-          ]
-        }
-      },
-      "description": "缺依赖时自动 pip 安装",
-      "default": {
-        "mirrors": [
-          "https://pypi.tuna.tsinghua.edu.cn/simple",
-          "https://mirrors.aliyun.com/pypi/simple/",
-          "https://pypi.mirrors.ustc.edu.cn/simple/"
-        ]
-      }
     }
   }
 }

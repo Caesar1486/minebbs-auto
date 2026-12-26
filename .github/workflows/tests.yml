@@ -22,6 +22,9 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest]
         python: ["3.10", "3.12"]
+        include:
+          - os: ubuntu-22.04
+            python: "3.8"
     steps:
       - uses: actions/checkout@v4
 
@@ -29,11 +32,14 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
 
-      - name: Install jsonschema (strict schema tests)
-        run: python -m pip install jsonschema
+      - name: Install jsonschema and vermin
+        run: python -m pip install jsonschema vermin
 
       - name: Compile
         run: python -m py_compile minebbs_auto.py tests/test_parsers.py tests/ui_pty_test.py
+
+      - name: 最低 Python 版本检查（3.6）
+        run: vermin --no-tips -q -t=3.6- minebbs_auto.py tests/test_parsers.py
 
       - name: 安装脚本语法检查
         shell: pwsh

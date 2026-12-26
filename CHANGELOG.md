@@ -2,6 +2,18 @@
 
 格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [2.3.0] - 2026-12-26
+
+### 新增
+- 零第三方依赖：内置标准库 HTTP 后端 `_UrllibSession`（urllib + http.cookiejar），没装 `requests` 时自动使用，装了仍优先用 `requests`；Cookie、重定向、POST 表单、468 等非 2xx 状态码都按同样方式处理。环境变量 `MINEBBS_HTTP=urllib` / `requests` 可强制指定后端。
+- 一键安装脚本覆盖更多平台：Linux 新增 xbps（Void）、Nix，FreeBSD 用 `pkg`，OpenBSD 用 `pkg_add`，提权支持 `doas`；Windows 优先用 `py -3` 启动器，增加 `choco` 兜底。
+
+### 改动
+- 最低 Python 版本从 3.8 降到 3.6：去掉 `from __future__ import annotations`（3.7+），补 Python 3.6 在 Windows 重定向输出时的 UTF-8 兜底。
+- Windows 启动时自动打开控制台 VT 颜色处理，旧版 conhost 也能显示 24 位色。
+- 移除 `install.mirrors` 配置项、`requirements.txt` 和 `doctor --no-install`：不再需要 pip 装依赖，`doctor` 只做自检。
+- 单测新增 6 项 `TestUrllibBackend`（共 48 项）；CI 增加 Python 3.8 任务与 `vermin -t=3.6-` 最低版本检查。
+
 ## [2.2.0] - 2026-12-26
 
 ### 新增
@@ -59,6 +71,7 @@
 ### 新增
 - 每日签到、自动存银行、交互面板、`run` / `status` / `cookie` 命令。
 
+[2.3.0]: https://github.com/Caesar1486/minebbs-auto/compare/v2.2.0...v2.3.0
 [2.2.0]: https://github.com/Caesar1486/minebbs-auto/compare/v2.1.1...v2.2.0
 [2.1.1]: https://github.com/Caesar1486/minebbs-auto/compare/v2.1.0...v2.1.1
 [2.1.0]: https://github.com/Caesar1486/minebbs-auto/releases/tag/v2.1.0

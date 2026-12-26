@@ -8,8 +8,9 @@
 #   $env:MINEBBS_NO_RUN = "1"              # 只下载程序、装好依赖，不进入向导、不启动守护
 #   $env:MINEBBS_NO_DAEMON = "1"           # 不自动启动后台守护进程
 #
-# 流程：检查 Python 3.8+（缺了用 winget 装）→ 下载最新版到安装目录 →
-# 自检并装好 requests → 没有 Cookie 时进入向导 → 已有 Cookie 或向导完成后自动启动守护进程。
+# 流程：检查 Python 3.6+（缺了用 winget / choco 装）→ 下载最新版到安装目录 →
+# 环境自检 → 没有 Cookie 时进入向导 → 已有 Cookie 或向导完成后自动启动守护进程。
+# 程序本身不依赖第三方包，不需要 pip。
 
 $ErrorActionPreference = "Stop"
 $Repo = "Caesar1486/minebbs-auto"
@@ -29,7 +30,7 @@ function Test-Fail([string]$Msg) { Write-Host ""; Write-Host "✗ $Msg" -Foregro
 function Find-Python {
     param([string[]]$Exe, [string[]]$Pre = @())
     try {
-        & $Exe @Pre -c "import sys; raise SystemExit(0 if sys.version_info >= (3, 8) else 1)" *> $null
+        & $Exe @Pre -c "import sys; raise SystemExit(0 if sys.version_info >= (3, 6) else 1)" *> $null
         if ($LASTEXITCODE -eq 0) { return $true }
     } catch { }
     return $false
@@ -38,28 +39,34 @@ function Find-Python {
 Write-Step "检查环境"
 $PyExe = $null
 $PyPre = @()
-if (Get-Command python -ErrorAction SilentlyContinue) {
+# 先看 py 启动器（python.org 安装包默认带，能避开微软商店的 python 占位程序）
+if (Get-Command py -ErrorAction SilentlyContinue) {
+    if (Find-Python @("py") @("-3")) { $PyExe = "py"; $PyPre = @("-3") }
+}
+if ((-not $PyExe) -and (Get-Command python -ErrorAction SilentlyContinue)) {
     if (Find-Python @("python")) { $PyExe = "python" }
 }
-if ((-not $PyExe) -and (Get-Command py -ErrorAction SilentlyContinue)) {
-    if (Find-Python @("py") @("-3")) { $PyExe = "py"; $PyPre = @("-3") }
+if ((-not $PyExe) -and (Get-Command python3 -ErrorAction SilentlyContinue)) {
+    if (Find-Python @("python3")) { $PyExe = "python3" }
 }
 
 if (-not $PyExe) {
-    Write-Info "没找到 Python 3.8+，尝试用 winget 安装 …"
+    Write-Info "没找到 Python 3.6+，尝试自动安装 …"
     if (Get-Command winget -ErrorAction SilentlyContinue) {
         winget install -e --id Python.Python.3.12 --accept-source-agreements --accept-package-agreements
-        $env:Path = [System.Environment]::GetEnvironmentVariable("Path", "Machine") + ";" + [System.Environment]::GetEnvironmentVariable("Path", "User")
-        if (Get-Command python -ErrorAction SilentlyContinue) {
-            if (Find-Python @("python")) { $PyExe = "python" }
-        }
-        if ((-not $PyExe) -and (Get-Command py -ErrorAction SilentlyContinue)) {
-            if (Find-Python @("py") @("-3")) { $PyExe = "py"; $PyPre = @("-3") }
-        }
+    } elseif (Get-Command choco -ErrorAction SilentlyContinue) {
+        choco install -y python
+    }
+    $env:Path = [System.Environment]::GetEnvironmentVariable("Path", "Machine") + ";" + [System.Environment]::GetEnvironmentVariable("Path", "User")
+    if (Get-Command py -ErrorAction SilentlyContinue) {
+        if (Find-Python @("py") @("-3")) { $PyExe = "py"; $PyPre = @("-3") }
+    }
+    if ((-not $PyExe) -and (Get-Command python -ErrorAction SilentlyContinue)) {
+        if (Find-Python @("python")) { $PyExe = "python" }
     }
 }
 if (-not $PyExe) {
-    Test-Fail "缺少 Python 3.8+。请到 https://www.python.org/downloads/windows/ 安装（勾选 Add python.exe to PATH），然后重新运行本脚本。"
+    Test-Fail "缺少 Python 3.6+。请到 https://www.python.org/downloads/windows/ 安装（勾选 Add python.exe to PATH），然后重新运行本脚本。"
     return
 }
 $PyVer = & $PyExe @PyPre -c "import platform; print(platform.python_version())"
@@ -97,10 +104,10 @@ Write-Ok "minebbs_auto.py / config.example.json / config.schema.json"
 
 Set-Location $Dir
 
-Write-Step "检查依赖（requests）"
+Write-Step "环境自检"
 & $PyExe @PyPre "minebbs_auto.py" doctor
 if ($LASTEXITCODE -ne 0) {
-    Test-Fail "依赖安装失败：请手动运行 $PyExe $($PyPre -join ' ') -m pip install requests 后重试。"
+    Test-Fail "环境自检没通过，按上面的提示处理后再重跑。"
     return
 }
 

@@ -3,12 +3,12 @@
 [![Release](https://img.shields.io/github/v/release/Caesar1486/minebbs-auto?style=flat-square)](https://github.com/Caesar1486/minebbs-auto/releases)
 [![tests](https://img.shields.io/github/actions/workflow/status/Caesar1486/minebbs-auto/tests.yml?style=flat-square&label=tests)](https://github.com/Caesar1486/minebbs-auto/actions/workflows/tests.yml)
 [![License](https://img.shields.io/github/license/Caesar1486/minebbs-auto?style=flat-square)](LICENSE)
-[![Python](https://img.shields.io/badge/Python-3.8%2B-3776AB?style=flat-square&logo=python&logoColor=white)](https://www.python.org)
-[![Platform](https://img.shields.io/badge/Platform-Linux%20%7C%20macOS%20%7C%20Windows%20%7C%20Termux-4CAF50?style=flat-square)](#环境要求)
+[![Python](https://img.shields.io/badge/Python-3.6%2B-3776AB?style=flat-square&logo=python&logoColor=white)](https://www.python.org)
+[![Platform](https://img.shields.io/badge/Platform-Linux%20%7C%20macOS%20%7C%20Windows%20%7C%20Termux%20%7C%20BSD-4CAF50?style=flat-square)](#环境要求)
 
 跑在终端里的 MineBBS 金粒管家：每日签到、自动存银行、全站巡检领红包、在官方水楼回帖、维持在线时长，以及一个按随机时段调度这些任务的常驻守护进程。
 
-整个程序就是 `minebbs_auto.py` 一个文件，第三方依赖只有 `requests`，缺了会自动用 pip 装上。启动后是适配 40 列窄终端的交互面板，带 24 位色卡片、渐变标题和逐步骤动画。第一次运行进入向导：说明 Cookie 怎么获取、当场验证，再询问常用开关；配置写入本地 `config.json`，权限 600。
+整个程序就是 `minebbs_auto.py` 一个文件，Python 3.6 及以上就能跑，不依赖任何第三方包：装了 `requests` 会自动用它，没装就走标准库 `urllib`，不用 pip，也不用联网装包。启动后是适配 40 列窄终端的交互面板，带 24 位色卡片、渐变标题和逐步骤动画。第一次运行进入向导：说明 Cookie 怎么获取、当场验证，再询问常用开关；配置写入本地 `config.json`，权限 600。
 
 行为参数集中在 `config.json`（附 JSON Schema 和逐项说明），保存即生效。守护进程用正态分布把每日任务落在设定时段里，白天每隔 45–110 分钟随机巡检一轮红包，每隔 3–6 分钟发一次在线心跳，静默时段同样保持在线。遇到雷池 WAF 挑战或登录失效时暂停，等下一个周期重试，并在日志里记录原因。
 
@@ -16,7 +16,7 @@
 
 **A terminal dashboard and resident daemon that automates daily MineBBS credits: sign-in, bank deposit, red-packet hunting across the forum, and the official water-thread reply.**
 
-The tool is a single Python file with one dependency (`requests`, auto-installed when missing). Start it for an interactive panel with a first-run wizard, or run `daemon start` to let it handle everything on a randomized schedule. Cookies are stored only in the local `config.json` (mode 600) and sent only to minebbs.com.
+The tool is a single Python file that runs on Python 3.6+ with no required third-party packages: it uses `requests` when installed and falls back to the standard library otherwise. Start it for an interactive panel with a first-run wizard, or run `daemon start` to let it handle everything on a randomized schedule. Cookies are stored only in the local `config.json` (mode 600) and sent only to minebbs.com.
 
 One command installs everything: `curl -fsSL https://raw.githubusercontent.com/Caesar1486/minebbs-auto/main/install.sh | sh` (Windows PowerShell: `irm https://raw.githubusercontent.com/Caesar1486/minebbs-auto/main/install.ps1 | iex`). It checks Python, downloads the latest release to `~/minebbs-auto`, installs the dependency, walks you through the Cookie wizard, and starts the daemon.
 
@@ -33,7 +33,7 @@ New to Cookies? A Cookie is the login pass your browser keeps after you sign in 
 - **在线时长挂机**：每隔 3–6 分钟带 Cookie 轮流访问 `/`、`/whats-new/`、`/forums/water/`，论坛按相邻两次访问的间隔累计在线时长，默认 24 小时不断；也可以切换成按计划上下线（几点上线、挂多久、休息多久后再上）。
 - **守护进程**：每日任务在 `07:30–11:30` 窗口内按正态分布取时刻，红包巡检 45–110 分钟随机一次并避开 `00:30–07:00`，在线心跳全天照跑，日志超过 2MB 自动轮转。
 - **首次启动向导**：没有 Cookie 时自动进入，说明怎么拿、贴进去后立刻验证，再逐项问偏好并落盘。
-- **依赖与环境自检**：`doctor` 检查 Python 版本、终端、平台、requests、pip、目录和 Cookie 状态，可自动安装缺失依赖（依次尝试默认源和配置里的镜像，再退回 ensurepip，Termux 下走 `pkg`）。
+- **环境自检**：`doctor` 检查 Python 版本、终端、平台、HTTP 后端、目录和 Cookie 状态。程序零第三方依赖，装了 `requests` 会自动用，没装走标准库 `urllib`，不用 pip。
 - **交互面板**：账户概览、一键执行、红包巡检、水楼回帖、在线挂机、守护开关、更新 Cookie、偏好设置；44 列终端下盒子不折行。
 - **配置文件**：70 多项行为参数集中在 `config.json`，`python3 minebbs_auto.py config` 打印带批注的当前配置，`config.schema.json` 给编辑器提供悬浮提示与校验。
 
@@ -64,9 +64,9 @@ irm https://raw.githubusercontent.com/Caesar1486/minebbs-auto/main/install.ps1 |
 
 脚本依次做这些事：
 
-1. 检查系统里的 Python 3.8+，没有就通过系统包管理器（apt / dnf / pacman / apk / `pkg` / `brew` / `winget`）装上；
+1. 检查系统里的 Python 3.6+，没有就通过系统包管理器（apt / dnf / yum / pacman / zypper / apk / xbps / `pkg` / `pkg_add` / `brew` / `winget` / `choco`）装上；
 2. 把最新版的 `minebbs_auto.py`、`config.example.json`、`config.schema.json` 下载到 `~/minebbs-auto`（Windows 为 `%USERPROFILE%\minebbs-auto`）；
-3. 运行 `doctor` 装好 `requests`；
+3. 运行 `doctor` 做环境自检（零第三方依赖，不用 pip）；
 4. 没有 Cookie 时直接进入向导，已有 Cookie 则跳过；
 5. 自动 `daemon start` 把后台守护进程跑起来，并打印面板和日志的打开命令。
 
@@ -83,7 +83,7 @@ irm https://raw.githubusercontent.com/Caesar1486/minebbs-auto/main/install.ps1 |
 
    或者到 [Releases](https://github.com/Caesar1486/minebbs-auto/releases) 下载最新源码包解压。
 
-2. 确认 Python 3.8+，直接启动（缺少 `requests` 会自动安装）：
+2. 确认 Python 3.6+，直接启动（不需要装任何包）：
 
    ```bash
    python3 minebbs_auto.py
@@ -109,9 +109,9 @@ Cookie 是浏览器帮你存的一小段文字。在 minebbs.com 输入账号密
 
 | 项目 | 要求 |
 |---|---|
-| Python | 3.8 及以上 |
-| 依赖 | `requests`（自动安装） |
-| 系统 | Linux / macOS / Windows / Android Termux |
+| Python | 3.6 及以上 |
+| 依赖 | 无（装了 `requests` 会自动使用，没装走标准库 `urllib`） |
+| 系统 | Linux / macOS / Windows / Android Termux / FreeBSD / OpenBSD（WSL 按 Linux 处理） |
 | 终端 | 建议宽 40 列以上；支持 24 位色的终端显示效果最好 |
 | 账号 | 已绑定手机号并完成论坛登录的 MineBBS 账号 |
 
@@ -210,7 +210,6 @@ WantedBy=default.target
 | `human` | `pause_scale` `typing_min` `typing_max` `typing_cap` | 操作停顿倍率与打字节奏 |
 | `ui` | `refresh_seconds` `log_tail` `log_lines` | 主菜单刷新间隔、守护页与完整日志显示行数 |
 | `logging` | `max_bytes` `history_max_lines` | `daemon.log` 轮转阈值、`history.jsonl` 最多保留行数 |
-| `install` | `mirrors` | 缺依赖时依次尝试的 pip 镜像地址 |
 
 改完存盘即生效。终端里跑 `python3 minebbs_auto.py config` 可以看合并后的当前配置和每项批注；`config --json` 输出脱敏 JSON。旧版（v2.0.0 及以前）写在顶层的 `auto_deposit` / `deposit_reserve` 读取时会自动迁移进 `bank` 分组。
 

@@ -1,5 +1,5 @@
 #!/bin/sh
-# MineBBS 金粒管家 · 一键安装脚本（Linux / macOS / Android Termux）
+# MineBBS 金粒管家 · 一键安装脚本（Linux / macOS / Android Termux / FreeBSD / OpenBSD）
 #
 # 用法：
 #   curl -fsSL https://raw.githubusercontent.com/Caesar1486/minebbs-auto/main/install.sh | sh
@@ -10,12 +10,13 @@
 #
 # 参数：
 #   --dir PATH     安装目录（默认 ~/minebbs-auto）
-#   --no-run       只下载程序、装好依赖，不进入向导、不启动守护进程
+#   --no-run       只下载程序、做环境自检，不进入向导、不启动守护进程
 #   --no-daemon    进入向导 / 面板，但不自动启动守护进程
 #   -h, --help     显示这段说明
 #
-# 流程：检查并安装 Python 3.8+ → 下载最新版到安装目录 → 自检并装好 requests →
+# 流程：检查并安装 Python 3.6+ → 下载最新版到安装目录 → 环境自检 →
 # 没有 Cookie 时进入向导 → 已有 Cookie 或向导完成后自动启动守护进程。
+# 程序本身不依赖第三方包，不需要 pip。
 
 set -u
 
@@ -38,7 +39,7 @@ usage() {
     cat <<'EOF'
 用法：install.sh [--dir PATH] [--no-run] [--no-daemon]
   --dir PATH     安装目录（默认 ~/minebbs-auto）
-  --no-run       只下载程序、装好依赖，不进入向导、不启动守护进程
+  --no-run       只下载程序、做环境自检，不进入向导、不启动守护进程
   --no-daemon    进入向导 / 面板，但不自动启动守护进程
   -h, --help     显示本说明
 EOF
@@ -67,17 +68,22 @@ esac
 # ---------------------------------------------------------------------------
 step "检查环境"
 OS="linux"
+UNAME_S="$(uname -s 2>/dev/null || echo unknown)"
 if [ -n "${TERMUX_VERSION:-}" ] || [ -d /data/data/com.termux/files/usr ]; then
     OS="termux"
-elif [ "$(uname -s 2>/dev/null)" = "Darwin" ]; then
+elif [ "$UNAME_S" = "Darwin" ]; then
     OS="macos"
+elif [ "$UNAME_S" = "FreeBSD" ]; then
+    OS="freebsd"
+elif [ "$UNAME_S" = "OpenBSD" ]; then
+    OS="openbsd"
 fi
 info "平台：$OS"
 
 find_python() {
-    for c in python3 python; do
+    for c in python3 python3.13 python3.12 python3.11 python3.10 python3.9 python3.8 python3.7 python3.6 python; do
         if command -v "$c" >/dev/null 2>&1 \
-            && "$c" -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 8) else 1)' >/dev/null 2>&1; then
+            && "$c" -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 6) else 1)' >/dev/null 2>&1; then
             PY="$c"
             return 0
         fi
@@ -88,7 +94,15 @@ find_python() {
 
 PY=""
 if ! find_python; then
-    info "没找到 Python 3.8+，尝试自动安装 …"
+    info "没找到 Python 3.6+，尝试自动安装 …"
+    SUDO=""
+    if [ "$(id -u)" != "0" ]; then
+        if command -v sudo >/dev/null 2>&1; then
+            SUDO="sudo"
+        elif command -v doas >/dev/null 2>&1; then
+            SUDO="doas"
+        fi
+    fi
     if [ "$OS" = "termux" ]; then
         pkg update -y >/dev/null 2>&1 || true
         pkg install -y python || die "pkg install python 失败，请手动装好后重跑"
@@ -99,31 +113,33 @@ if ! find_python; then
             if command -v xcode-select >/dev/null 2>&1; then
                 xcode-select --install >/dev/null 2>&1 || true
             fi
-            die "缺少 Python 3.8+。请在弹出的窗口里安装 Xcode 命令行工具（或从 python.org 装 Python），完成后重跑本脚本"
+            die "缺少 Python 3.6+。请在弹出的窗口里安装 Xcode 命令行工具（或从 python.org 装 Python），完成后重跑本脚本"
         fi
+    elif [ "$OS" = "freebsd" ]; then
+        $SUDO env ASSUME_ALWAYS_YES=yes pkg install -y python3 || die "pkg install python3 失败"
+    elif [ "$OS" = "openbsd" ]; then
+        $SUDO pkg_add python%3 || die "pkg_add python%3 失败"
+    elif command -v apt-get >/dev/null 2>&1; then
+        $SUDO apt-get update -y >/dev/null 2>&1 || true
+        $SUDO apt-get install -y python3 || die "apt-get install python3 失败"
+    elif command -v dnf >/dev/null 2>&1; then
+        $SUDO dnf install -y python3 || die "dnf install python3 失败"
+    elif command -v yum >/dev/null 2>&1; then
+        $SUDO yum install -y python3 || die "yum install python3 失败"
+    elif command -v pacman >/dev/null 2>&1; then
+        $SUDO pacman -Sy --noconfirm python || die "pacman 安装 python 失败"
+    elif command -v zypper >/dev/null 2>&1; then
+        $SUDO zypper -n install python3 || die "zypper 安装 python3 失败"
+    elif command -v apk >/dev/null 2>&1; then
+        $SUDO apk add --no-cache python3 || die "apk add python3 失败"
+    elif command -v xbps-install >/dev/null 2>&1; then
+        $SUDO xbps-install -Sy python3 || die "xbps-install python3 失败"
+    elif command -v nix-env >/dev/null 2>&1; then
+        nix-env -iA nixpkgs.python3 || die "nix-env 安装 python3 失败"
     else
-        SUDO=""
-        if [ "$(id -u)" != "0" ] && command -v sudo >/dev/null 2>&1; then
-            SUDO="sudo"
-        fi
-        if command -v apt-get >/dev/null 2>&1; then
-            $SUDO apt-get update -y >/dev/null 2>&1 || true
-            $SUDO apt-get install -y python3 || die "apt-get install python3 失败"
-        elif command -v dnf >/dev/null 2>&1; then
-            $SUDO dnf install -y python3 || die "dnf install python3 失败"
-        elif command -v yum >/dev/null 2>&1; then
-            $SUDO yum install -y python3 || die "yum install python3 失败"
-        elif command -v pacman >/dev/null 2>&1; then
-            $SUDO pacman -Sy --noconfirm python || die "pacman 安装 python 失败"
-        elif command -v zypper >/dev/null 2>&1; then
-            $SUDO zypper -n install python3 || die "zypper 安装 python3 失败"
-        elif command -v apk >/dev/null 2>&1; then
-            $SUDO apk add --no-cache python3 || die "apk add python3 失败"
-        else
-            die "系统里没有可用的包管理器，请先从 https://www.python.org/downloads/ 安装 Python 3.8+"
-        fi
+        die "系统里没有可用的包管理器，请先从 https://www.python.org/downloads/ 安装 Python 3.6+"
     fi
-    find_python || die "仍找不到 Python 3.8+，请手动安装后重跑本脚本"
+    find_python || die "仍找不到 Python 3.6+，请手动安装后重跑本脚本"
 fi
 ok "Python $("$PY" -c 'import platform; print(platform.python_version())')（$PY）"
 
@@ -163,11 +179,11 @@ chmod +x "$DIR/minebbs_auto.py" 2>/dev/null || true
 ok "minebbs_auto.py / config.example.json / config.schema.json"
 
 # ---------------------------------------------------------------------------
-# 3. 依赖自检（缺 requests 时程序会自己 pip 安装）
+# 3. 环境自检（程序不依赖第三方包，不需要 pip）
 # ---------------------------------------------------------------------------
-step "检查依赖（requests）"
+step "环境自检"
 cd "$DIR" || die "进不去 $DIR"
-"$PY" minebbs_auto.py doctor || die "依赖安装失败：请手动运行 $PY -m pip install requests 后重试"
+"$PY" minebbs_auto.py doctor || die "环境自检没通过，按上面的提示处理后再重跑"
 
 has_cookie() {
     "$PY" - "$DIR" <<'PYEOF' >/dev/null 2>&1

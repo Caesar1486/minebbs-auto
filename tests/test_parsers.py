@@ -1,0 +1,535 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""不联网的单元测试：python3 -m unittest discover -s tests -v"""
+import os
+import sys
+import time
+import unittest
+from datetime import datetime, timedelta
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import minebbs_auto as ma  # noqa: E402
+
+
+HOME_HTML = """<!DOCTYPE html><html data-logged-in="true">
+<span class="p-navgroup-linkText">Tester</span>
+今日签到已完成
+今日已有 <strong>263</strong> 人签到
+签到次数</span><span class="mjc-stat-value"> 7 </span>
+本月奖励</span><span class="mjc-stat-value"> 350.00 金粒 </span>
+<dl><dt> 金粒 </dt><dd> 196.92 金粒</dd></dl>
+</html>"""
+
+BANK_HTML = """<dl><label>当前存款</label></dt><dd>4,967.00 金粒</dd>
+<label>每日利息</label><dd>0.05%</dd>
+上次收取：<time title="2026/12/26， 11:44">今天</time>
+<dt> 金粒 </dt><dd> 196.92 </dd></dl>"""
+
+TX_HTML = """<table>
+<tr class="dataList-row dataList-row--header"><td>标题</td></tr>
+<tr class="dataList-row"><td><a href="/credits/transactions/4034460">红包</a>
+<span class="dataList-secondRow"> 2026/12/26， 12:14 </span></td><td>+98.74 金粒</td></tr>
+<tr class="dataList-row"><td><a href="/credits/transactions/4034409">存入银行</a>
+<span class="dataList-secondRow"> 2026/12/26， 11:44 </span></td><td>-146.00 金粒</td></tr>
+</table>"""
+
+BONUS_HTML_OPEN = """<div class="bonus_message">
+<form action="/posts/234703/openBonus" method="post" class=""
+      data-xf-init="ajax-submit" data-skip-overlay-redirect="true">
+<input type="hidden" name="_xfToken" value="1700000000,0123456789abcdef0123456789abcdef" />
+<div class="red-packet"><main><button class="open">开</button></main></div>
+<input name="bonus_message" type="text" value="感谢楼主的红包！">
+</form>
+</div>"""
+
+BONUS_HTML_EMPTY = """<div class="bonus_message"> </div>
+<div class="purchaser"><div class="purchaser-title"> 领取红包用户 </div></div>"""
+
+WATER_HTML = """<form action="/threads/minebbs.1632/add-reply" method="post" class="js-reply">
+<input type="hidden" name="_xfToken" value="tok123" />
+<input type="hidden" name="attachment_hash" value="h1" />
+<input type="hidden" name="attachment_hash_combined" value='{"type":"post","context":{},"hash":"h2"}' />
+<input type="hidden" name="last_date" value="1798260000" />
+<input type="hidden" name="last_known_date" value="1798260000" />
+<input type="hidden" name="parent_id" value="0" />
+<input type="hidden" name="load_extra" value="1" />
+<textarea name="message" class="input"></textarea>
+<button type="submit" class="button">回复</button>
+</form>"""
+
+DEPOSIT_HTML = """<form action="/tool-shop/bank/1/deposit" method="post" class="form--ajax">
+<input type="hidden" name="_xfToken" value="tokdep" />
+<input type="number" name="points" value="0" />
+<button type="submit" class="button">存入</button>
+</form>"""
+
+
+class TestParsers(unittest.TestCase):
+    def test_parse_home(self):
+        d = ma.parse_home(HOME_HTML)
+        self.assertTrue(d["logged_in"])
+        self.assertEqual(d["username"], "Tester")
+        self.assertTrue(d["signed"])
+        self.assertEqual(d["signed_count"], 263)
+        self.assertEqual(d["sign_count"], 7)
+        self.assertAlmostEqual(d["month_reward"], 350.0)
+        self.assertAlmostEqual(d["wallet"], 196.92)
+
+    def test_parse_home_not_logged(self):
+        d = ma.parse_home('<html data-logged-in="false"></html>')
+        self.assertFalse(d["logged_in"])
+        self.assertFalse(d["signed"])
+        self.assertIsNone(d["wallet"])
+
+    def test_parse_bank(self):
+        b = ma.parse_bank(BANK_HTML)
+        self.assertAlmostEqual(b["deposit"], 4967.0)
+        self.assertAlmostEqual(b["rate"], 0.05)
+        self.assertEqual(b["last_interest"], "2026/12/26， 11:44")
+        self.assertAlmostEqual(b["wallet"], 196.92)
+
+    def test_parse_tx(self):
+        tx = ma.parse_tx(TX_HTML)
+        self.assertEqual(len(tx), 2)
+        self.assertEqual(tx[0]["event"], "红包")
+        self.assertAlmostEqual(tx[0]["amount"], 98.74)
+        self.assertIn("12:14", tx[0]["time"])
+        self.assertAlmostEqual(tx[1]["amount"], -146.0)
+
+    def test_find_bonus_form(self):
+        c = ma.find_bonus_form(BONUS_HTML_OPEN)
+        self.assertIsNotNone(c)
+        self.assertEqual(c["action"], "/posts/234703/openBonus")
+        self.assertEqual(c["post_id"], "234703")
+        self.assertTrue(c["token"].startswith("1700000000"))
+        self.assertIsNone(ma.find_bonus_form(BONUS_HTML_EMPTY))
+
+    def test_thread_title_cleanup(self):
+        mk = lambda t: "<title>%s</title>" % t
+        self.assertEqual(ma._thread_title(mk("闲聊 - MineBBS好久不见,来发个红包吧！ | MineBBS 我的世界中文论坛")),
+                         "MineBBS好久不见,来发个红包吧！")
+        self.assertEqual(ma._thread_title(mk("闲聊 - 发个红包捏 | MineBBS 我的世界中文论坛")), "发个红包捏")
+        self.assertEqual(ma._thread_title(mk("闲聊 - 超&quot;大&quot;红包 | MineBBS 我的世界中文论坛")), '超"大"红包')
+
+    def test_water_reply_form_fields(self):
+        import re
+        m = re.search(r'<form[^>]+action="([^"]+/add-reply)"[^>]*>', WATER_HTML)
+        self.assertTrue(m)
+        self.assertEqual(m.group(1), "/threads/minebbs.1632/add-reply")
+        end = WATER_HTML.find("</form>", m.end())
+        fields = dict(ma._form_fields(WATER_HTML[m.end():end]))
+        self.assertEqual(fields["_xfToken"], "tok123")
+        self.assertEqual(fields["last_date"], "1798260000")
+        self.assertIn("attachment_hash_combined", fields)
+
+    def test_deposit_form(self):
+        f = ma.find_form(DEPOSIT_HTML, action_keyword="/tool-shop/bank/1/deposit")
+        self.assertIsNotNone(f)
+        action, fields = f
+        self.assertEqual(action, "/tool-shop/bank/1/deposit")
+        self.assertIn(("_xfToken", "tokdep"), fields)
+
+    def test_norm_thread(self):
+        self.assertEqual(ma._norm_thread("/threads/50550/"), "https://www.minebbs.com/threads/50550/")
+        self.assertEqual(ma._norm_thread("/threads/minebbs.1632/post-238265"),
+                         "https://www.minebbs.com/threads/minebbs.1632/")
+        self.assertIsNone(ma._norm_thread("/forums/water/"))
+
+    def test_waf_detect(self):
+        self.assertTrue(ma.is_waf(468, ""))
+        self.assertTrue(ma.is_waf(200, "<title class='slg-title'>"))
+        self.assertFalse(ma.is_waf(200, "<html>ok</html>"))
+
+
+class TestHelpers(unittest.TestCase):
+    def test_clip_and_pad(self):
+        self.assertEqual(ma.clip("一二三四五六", 6), "一二…")
+        self.assertEqual(ma.clip("abc", 10), "abc")
+        self.assertEqual(ma.dw("中文ab"), 6)
+        self.assertEqual(ma.dw(ma.pad("中文", 10)), 10)
+
+    def test_short_time(self):
+        self.assertEqual(ma.short_time("2026/12/26， 11:44"), "12/26 11:44")
+        self.assertEqual(ma.short_time("2026/1/2, 09:05"), "1/2 09:05")
+
+    def test_fmt_ts(self):
+        self.assertEqual(ma.fmt_ts(0), "—")
+        now = time.time()
+        self.assertTrue(ma.fmt_ts(now).startswith("今天"))
+
+    def test_fmt_money(self):
+        self.assertEqual(ma.fmt_money(None), "—")
+        self.assertEqual(ma.fmt_money(4967), "4,967.00")
+
+
+class TestSchedule(unittest.TestCase):
+    def test_next_daily_within_window(self):
+        cfg = {"daemon": {"window_start": "07:30", "window_end": "11:30"}}
+        for _ in range(300):
+            ts = ma.next_daily_ts(cfg)
+            dt = datetime.fromtimestamp(ts)
+            minutes = dt.hour * 60 + dt.minute
+            self.assertGreaterEqual(minutes, 7 * 60 + 30)
+            self.assertLessEqual(minutes, 11 * 60 + 30)
+            self.assertGreater(ts, time.time())
+
+    def test_next_scan_not_quiet(self):
+        cfg = {"daemon": {"scan_min_minutes": 45, "scan_max_minutes": 110,
+                          "quiet_start": "00:30", "quiet_end": "07:00"}}
+        for _ in range(300):
+            ts = ma.next_scan_ts(cfg)
+            dt = datetime.fromtimestamp(ts)
+            minutes = dt.hour * 60 + dt.minute
+            self.assertFalse(30 <= minutes < 7 * 60, dt)
+            self.assertGreater(ts, time.time())
+            self.assertLess(ts, time.time() + 30 * 3600)
+
+    def test_deep_merge_keeps_defaults(self):
+        m = ma._deep_merge(ma.DEFAULT_CONFIG, {"red_packet": {"enabled": False}})
+        self.assertFalse(m["red_packet"]["enabled"])
+        self.assertIn("claim_message", m["red_packet"])
+        self.assertIn("daemon", m)
+
+    def test_next_daily_reads_configured_center(self):
+        # daily_center=0 / 1 时，抽出的时刻应该贴着窗口两端
+        lo_cfg = {"daemon": {"window_start": "08:00", "window_end": "12:00",
+                             "daily_center": 0.0, "daily_sigma_ratio": 0.01}}
+        hi_cfg = {"daemon": {"window_start": "08:00", "window_end": "12:00",
+                             "daily_center": 1.0, "daily_sigma_ratio": 0.01}}
+        base = datetime(2026, 1, 1, 0, 0, 0)
+        for _ in range(50):
+            d1 = datetime.fromtimestamp(ma.next_daily_ts(lo_cfg, base=base))
+            d2 = datetime.fromtimestamp(ma.next_daily_ts(hi_cfg, base=base))
+            # sigma 下限 10 分钟，6σ 以外才算异常（3σ 会偶发越界导致测试抖动）
+            self.assertLess(d1.hour * 60 + d1.minute, 9 * 60)
+            self.assertGreater(d2.hour * 60 + d2.minute, 11 * 60)
+            self.assertLessEqual(d2.hour * 60 + d2.minute, 12 * 60)
+
+    def test_next_scan_reads_configured_range(self):
+        cfg = {"daemon": {"scan_min_minutes": 5, "scan_max_minutes": 6,
+                          "quiet_start": "00:00", "quiet_end": "00:00"}}
+        base = datetime(2026, 1, 1, 12, 0, 0)
+        for _ in range(30):
+            ts = ma.next_scan_ts(cfg, base=base)
+            self.assertGreaterEqual(ts, base.timestamp() + 5 * 60)
+            self.assertLessEqual(ts, base.timestamp() + 6 * 60 + 1)
+
+
+class _FakeClient:
+    """给在线心跳用的假 client：按路径返回预设的 (status, html)，并记下访问顺序。"""
+
+    def __init__(self, responses):
+        self.responses = responses
+        self.asked = []
+
+    def get(self, path, **kw):
+        self.asked.append(path)
+        return self.responses.get(path, (200, '<html data-logged-in="true"></html>'))
+
+
+def _online_cfg(**over):
+    on = {"enabled": True, "mode": "schedule", "start_time": "08:00",
+          "online_minutes": 120, "offline_minutes": 30, "repeat": True,
+          "heartbeat_min": 3, "heartbeat_max": 6, "jitter_seconds": 0,
+          "paths": ["/", "/whats-new/"], "retry_minutes": 10}
+    on.update(over)
+    cfg = ma._deep_merge(ma.DEFAULT_CONFIG, {"online": on})
+    return cfg
+
+
+def _at(h, m, d=1, month=1, year=2026):
+    return datetime(year, month, d, h, m, 0).timestamp()
+
+
+class TestOnline(unittest.TestCase):
+    """在线挂机：上下线计划、心跳调度与心跳动作。"""
+
+    def test_online_mode(self):
+        self.assertEqual(ma.online_mode({"online": {"mode": "always"}}), "always")
+        self.assertEqual(ma.online_mode({"online": {"mode": "schedule"}}), "schedule")
+        self.assertEqual(ma.online_mode({"online": {"mode": "SCHEDULE"}}), "schedule")
+        self.assertEqual(ma.online_mode({"online": {"mode": "什么鬼"}}), "always")
+        self.assertEqual(ma.online_mode({}), "always")
+
+    def test_window_always(self):
+        w = ma.online_window(ma.DEFAULT_CONFIG, _at(10, 0))
+        self.assertTrue(w["online"])
+        self.assertIsNone(w["phase_end"])
+        self.assertIsNone(w["next_online"])
+
+    def test_window_schedule_repeat(self):
+        cfg = _online_cfg()
+        # 08:30：在线中，10:00 下线
+        w = ma.online_window(cfg, _at(8, 30))
+        self.assertTrue(w["online"])
+        self.assertAlmostEqual(w["phase_end"], _at(10, 0), delta=1)
+        # 10:10：下线休息中，10:30 再上线
+        w = ma.online_window(cfg, _at(10, 10))
+        self.assertFalse(w["online"])
+        self.assertAlmostEqual(w["next_online"], _at(10, 30), delta=1)
+        # 10:31：第二轮在线中，12:30 下线
+        w = ma.online_window(cfg, _at(10, 31))
+        self.assertTrue(w["online"])
+        self.assertAlmostEqual(w["phase_end"], _at(12, 30), delta=1)
+        # 跨过午夜也接着循环（23:00 → 01:00 在线）
+        w = ma.online_window(cfg, _at(23, 0))
+        self.assertTrue(w["online"])
+
+    def test_window_schedule_no_repeat(self):
+        cfg = _online_cfg(repeat=False)
+        # 还没到上线时间：今天 08:00 再上线
+        w = ma.online_window(cfg, _at(7, 0))
+        self.assertFalse(w["online"])
+        self.assertAlmostEqual(w["next_online"], _at(8, 0), delta=1)
+        # 09:00：在线中，10:00 下线
+        w = ma.online_window(cfg, _at(9, 0))
+        self.assertTrue(w["online"])
+        self.assertAlmostEqual(w["phase_end"], _at(10, 0), delta=1)
+        # 10:01：今天已经下线，明天 08:00 再上线
+        w = ma.online_window(cfg, _at(10, 1))
+        self.assertFalse(w["online"])
+        self.assertAlmostEqual(w["next_online"], _at(8, 0, d=2), delta=1)
+
+    def test_window_repeat_zero_offline_is_always(self):
+        cfg = _online_cfg(offline_minutes=0, repeat=True)
+        self.assertTrue(ma.online_window(cfg, _at(3, 0))["online"])
+
+    def test_online_due(self):
+        cfg = _online_cfg()
+        st = {"online_next": 0}
+        self.assertTrue(ma.online_due(cfg, st, _at(9, 0)))
+        st = {"online_next": _at(9, 30)}
+        self.assertFalse(ma.online_due(cfg, st, _at(9, 0)))
+        self.assertTrue(ma.online_due(cfg, st, _at(9, 30)))
+        # 下线休息阶段：就算 online_next 已过也不发心跳
+        self.assertFalse(ma.online_due(cfg, {"online_next": 0}, _at(10, 10)))
+        # 总开关关掉
+        cfg_off = _online_cfg(enabled=False)
+        self.assertFalse(ma.online_due(cfg_off, {"online_next": 0}, _at(9, 0)))
+
+    def test_next_online_beat_range(self):
+        cfg = _online_cfg(heartbeat_min=3, heartbeat_max=6, jitter_seconds=0)
+        now = _at(9, 0)
+        for _ in range(50):
+            ts = ma.next_online_beat(cfg, now)
+            self.assertGreaterEqual(ts, now + 180)
+            self.assertLessEqual(ts, now + 360)
+        # 最小值不能低于 15 秒
+        cfg2 = _online_cfg(heartbeat_min=0.5, heartbeat_max=0.5, jitter_seconds=0)
+        self.assertGreaterEqual(ma.next_online_beat(cfg2, now), now + 15)
+
+    def test_beat_ok_rotates_paths(self):
+        cfg = _online_cfg()
+        import copy
+        st = copy.deepcopy(ma.DEFAULT_STATE)
+        st.update({"online_cursor": 0, "online_beats": 0, "online_next": 0})
+        fc = _FakeClient({})
+        now = _at(9, 0)
+        bt = ma.do_online_beat(fc, cfg, st, now=now)
+        self.assertTrue(bt["ok"])
+        self.assertEqual(bt["path"], "/")
+        self.assertEqual(st["online_beats"], 1)
+        self.assertEqual(st["online_cursor"], 1)
+        self.assertEqual(st["online_last"], now)
+        self.assertGreaterEqual(st["online_next"], now + 180)
+        self.assertLessEqual(st["online_next"], now + 360)
+        # 下一次轮到 /whats-new/
+        bt2 = ma.do_online_beat(fc, cfg, st, now=now + 240)
+        self.assertEqual(bt2["path"], "/whats-new/")
+        self.assertEqual(st["online_cursor"], 0)
+        self.assertEqual(st["online_beats"], 2)
+        self.assertEqual(fc.asked, ["/", "/whats-new/"])
+        self.assertEqual(bt2["next_beat"], st["online_next"])
+
+    def test_beat_waf(self):
+        cfg = _online_cfg()
+        st = {}
+        fc = _FakeClient({"/": (468, "")})
+        with self.assertRaises(ma.WafBlocked):
+            ma.do_online_beat(fc, cfg, st, now=_at(9, 0))
+        fc = _FakeClient({"/": (200, "<title class='slg-title'>安全验证</title>")})
+        with self.assertRaises(ma.WafBlocked):
+            ma.do_online_beat(fc, cfg, st, now=_at(9, 0))
+
+    def test_beat_not_logged_in(self):
+        cfg = _online_cfg()
+        st = {}
+        fc = _FakeClient({"/": (200, '<html data-logged-in="false"></html>')})
+        with self.assertRaises(ma.NotLoggedIn):
+            ma.do_online_beat(fc, cfg, st, now=_at(9, 0))
+
+    def test_beat_non_200_sets_retry(self):
+        cfg = _online_cfg(retry_minutes=10)
+        st = {"online_beats": 5, "online_cursor": 1}
+        fc = _FakeClient({"/whats-new/": (502, "bad gateway")})
+        now = _at(9, 0)
+        bt = ma.do_online_beat(fc, cfg, st, now=now)
+        self.assertFalse(bt["ok"])
+        self.assertEqual(bt["status"], 502)
+        self.assertEqual(bt["beats"], 5)                 # 失败不涨次数
+        self.assertEqual(st["online_cursor"], 1)         # 游标不动
+        self.assertEqual(st["online_next"], now + 600)   # 按 retry_minutes 退避
+
+    def test_beat_empty_paths_falls_back(self):
+        cfg = _online_cfg(paths=[])
+        st = {}
+        fc = _FakeClient({})
+        bt = ma.do_online_beat(fc, cfg, st, now=_at(9, 0))
+        self.assertTrue(bt["ok"])
+        self.assertEqual(bt["path"], "/")
+
+    def test_fmt_span_and_clock(self):
+        self.assertEqual(ma._fmt_span(30), "30 秒")
+        self.assertEqual(ma._fmt_span(60), "1 分钟")
+        self.assertEqual(ma._fmt_span(3600), "1 小时")
+        self.assertEqual(ma._fmt_span(9000), "2 小时 30 分")
+        now = _at(9, 0)
+        self.assertEqual(ma._fmt_clock(_at(10, 5), now), "10:05")
+        self.assertEqual(ma._fmt_clock(_at(8, 0, d=2), now), "明天 08:00")
+        self.assertEqual(ma._fmt_clock(_at(8, 0, d=5), now), "01-05 08:00")
+        self.assertEqual(ma._fmt_clock(0, now), "—")
+
+
+class TestConfig(unittest.TestCase):
+    """配置体系：默认值、说明、迁移、示例文件、schema 是否互相对得上。"""
+
+    @staticmethod
+    def _leaf_paths(node, prefix=""):
+        out = []
+        for k, v in node.items():
+            path = f"{prefix}.{k}" if prefix else k
+            if isinstance(v, dict) and path != "cookies":
+                out.extend(TestConfig._leaf_paths(v, path))
+            else:
+                out.append(path)
+        return out
+
+    @staticmethod
+    def _schema_leaves(node, prefix=""):
+        out = {}
+        for k, p in node.get("properties", {}).items():
+            path = f"{prefix}.{k}" if prefix else k
+            if isinstance(p, dict) and "properties" in p:
+                out.update(TestConfig._schema_leaves(p, path))
+            else:
+                out[path] = p
+        return out
+
+    def test_config_notes_cover_every_default_leaf(self):
+        leaves = self._leaf_paths(ma.DEFAULT_CONFIG)
+        self.assertEqual(sorted(leaves), sorted(ma.CONFIG_NOTES.keys()))
+        for path in leaves:
+            self.assertTrue(str(ma.CONFIG_NOTES[path]).strip(), path)
+
+    def test_migrate_legacy_top_level_keys(self):
+        old = {"auto_deposit": False, "deposit_reserve": 12.5, "cookies": {"a": "b"}}
+        got = ma.migrate_config(old)
+        self.assertNotIn("auto_deposit", got)
+        self.assertNotIn("deposit_reserve", got)
+        self.assertFalse(got["bank"]["auto_deposit"])
+        self.assertEqual(got["bank"]["deposit_reserve"], 12.5)
+        self.assertEqual(got["cookies"], {"a": "b"})
+
+    def test_migrate_keeps_new_bank_values(self):
+        # 新结构里已经写了 bank 分组时，以新值为准，不被旧顶层键盖掉
+        data = {"auto_deposit": False, "bank": {"auto_deposit": True}}
+        got = ma.migrate_config(data)
+        self.assertTrue(got["bank"]["auto_deposit"])
+        self.assertNotIn("auto_deposit", got)
+
+    def test_migrate_non_dict(self):
+        self.assertEqual(ma.migrate_config(None), {})
+        self.assertEqual(ma.migrate_config([1]), {})
+
+    def test_bank_page_path(self):
+        self.assertEqual(ma.bank_page_path({}), "/tool-shop/bank/")
+        self.assertEqual(ma.bank_page_path({"bank": {"page_path": "/x/bank/"}}), "/x/bank/")
+        self.assertEqual(ma.bank_page_path({"bank": {"page_path": ""}}), "/tool-shop/bank/")
+
+    def test_mask_config_hides_cookies(self):
+        cfg = ma._deep_merge(ma.DEFAULT_CONFIG, {"cookies": {"xf_user": "secret", "xf_session": "s"}})
+        masked = ma._mask_config(cfg)
+        self.assertNotIn("secret", repr(masked))
+        self.assertEqual(masked["cookies"], "<已配置 2 项>")
+        # 原对象不能被改
+        self.assertEqual(cfg["cookies"]["xf_user"], "secret")
+        # 没配 cookie 时保持原样
+        empty = ma._mask_config(ma._deep_merge(ma.DEFAULT_CONFIG, {"cookies": {}}))
+        self.assertEqual(empty["cookies"], {})
+
+    def test_apply_runtime_config(self):
+        old = dict(ma._RUNTIME)
+        try:
+            ma.apply_runtime_config(ma._deep_merge(ma.DEFAULT_CONFIG, {
+                "human": {"pause_scale": 2.5, "typing_min": 0.1},
+                "logging": {"max_bytes": 1024, "history_max_lines": 10},
+            }))
+            self.assertAlmostEqual(ma._RUNTIME["pause_scale"], 2.5)
+            self.assertAlmostEqual(ma._RUNTIME["typing_min"], 0.1)
+            self.assertEqual(ma._RUNTIME["log_max_bytes"], 1024)
+            self.assertEqual(ma._RUNTIME["history_max_lines"], 10)
+            # 负数 / 越界被钳到合法范围
+            ma.apply_runtime_config(ma._deep_merge(ma.DEFAULT_CONFIG, {
+                "human": {"pause_scale": -3, "typing_cap": 0},
+                "logging": {"max_bytes": -1},
+            }))
+            self.assertEqual(ma._RUNTIME["pause_scale"], 0.0)
+            self.assertEqual(ma._RUNTIME["typing_cap"], 1.0)
+            self.assertEqual(ma._RUNTIME["log_max_bytes"], 0)
+        finally:
+            ma._RUNTIME.update(old)
+
+    def test_load_config_missing_file_uses_defaults(self):
+        import tempfile
+        old_path = ma.CONFIG_PATH
+        try:
+            with tempfile.TemporaryDirectory() as d:
+                ma.CONFIG_PATH = os.path.join(d, "config.json")
+                cfg = ma.load_config()
+                self.assertEqual(cfg["daemon"]["tick_seconds"], ma.DEFAULT_CONFIG["daemon"]["tick_seconds"])
+                self.assertEqual(cfg["cookies"], {})
+                # 只写一部分键：缺的用默认值，旧顶层键迁移
+                with open(ma.CONFIG_PATH, "w", encoding="utf-8") as f:
+                    f.write('{"auto_deposit": false, "deposit_reserve": 5, "water_reply": {"enabled": false}}')
+                cfg = ma.load_config()
+                self.assertFalse(cfg["water_reply"]["enabled"])
+                self.assertFalse(cfg["bank"]["auto_deposit"])
+                self.assertEqual(cfg["bank"]["deposit_reserve"], 5)
+                self.assertTrue(cfg["red_packet"]["enabled"])
+                self.assertEqual(len(cfg["water_reply"]["messages"]), len(ma.WATER_REPLIES))
+        finally:
+            ma.CONFIG_PATH = old_path
+
+    def test_example_config_matches_defaults(self):
+        import json
+        import tempfile
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        with open(os.path.join(root, "config.example.json"), encoding="utf-8") as f:
+            ex = json.load(f)
+        self.assertEqual(ex.pop("$schema", None), "./config.schema.json")
+        self.assertEqual(ex, ma.DEFAULT_CONFIG)
+
+    def test_schema_matches_defaults(self):
+        import json
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        with open(os.path.join(root, "config.schema.json"), encoding="utf-8") as f:
+            schema = json.load(f)
+        leaves = self._schema_leaves(schema)
+        self.assertEqual(sorted(leaves.keys()), sorted(self._leaf_paths(ma.DEFAULT_CONFIG)))
+        for path, p in leaves.items():
+            self.assertTrue(str(p.get("description", "")).strip(), path)
+            self.assertIn("default", p, path)
+        # 只读一个键并做严格校验（未装 jsonschema 就跳过）
+        try:
+            import jsonschema
+        except ImportError:
+            self.skipTest("jsonschema 未安装")
+        with open(os.path.join(root, "config.example.json"), encoding="utf-8") as f:
+            ex = json.load(f)
+        jsonschema.validate(ex, schema)
+        jsonschema.validate({"$schema": "./config.schema.json", "bank": {"deposit_reserve": 3},
+                             "daemon": {"window_start": "08:00"}}, schema)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

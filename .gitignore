@@ -1,0 +1,22 @@
+# 私人配置与运行数据，绝不入库
+config.json
+config.json.tmp
+state.json
+state.json.tmp
+history.jsonl
+daemon.log
+daemon.log.1
+daemon.pid
+daemon.stop
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# 编辑器 / 系统
+.idea/
+.vscode/
+.DS_Store

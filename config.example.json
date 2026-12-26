@@ -1,0 +1,143 @@
+{
+  "$schema": "./config.schema.json",
+  "cookies": {},
+  "user_agent": "Mozilla/5.0 (Linux; Android 13; WDY-AN00) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Mobile Safari/537.36",
+  "random_delay_max": 900,
+  "signin": {
+    "reward": 50
+  },
+  "bank": {
+    "auto_deposit": true,
+    "deposit_reserve": 0.0,
+    "page_path": "/tool-shop/bank/",
+    "deposit_path": "/tool-shop/bank/1/deposit",
+    "tx_path": "/credits/transactions/",
+    "tx_limit": 8
+  },
+  "red_packet": {
+    "enabled": true,
+    "keywords": [
+      "红包",
+      "发红包",
+      "抢红包",
+      "金粒红包"
+    ],
+    "title_keywords": [
+      "红包",
+      "福利"
+    ],
+    "forum": "water",
+    "sources": {
+      "whats_new": true,
+      "search": true,
+      "forum_pages": true
+    },
+    "whats_new_pages": 2,
+    "forum_pages_per_scan": 3,
+    "forum_total_pages": 40,
+    "max_threads_per_scan": 16,
+    "recheck_hours": 6,
+    "claim_message": [
+      "感谢楼主的红包！",
+      "谢谢老板！",
+      "蹲到了，谢谢楼主～"
+    ],
+    "claimed_keep": 200,
+    "checked_keep_days": 30
+  },
+  "water_reply": {
+    "enabled": true,
+    "thread": "minebbs.1632",
+    "daily_max": 1,
+    "min_gap_hours": 4,
+    "used_keep": 20,
+    "messages": [
+      "今天也要元气满满地水一楼。",
+      "签到打卡，顺路来水楼转一圈。",
+      "路过，顺手顶一下水楼。",
+      "今天天气不错，来水楼冒个泡。",
+      "嗯，水一楼，证明我今天来过。",
+      "水楼好久没来了，继续盖楼。",
+      "冒个泡，今天也在努力攒金粒。",
+      "下午好，来水楼坐一会儿。",
+      "晚上好，水楼的各位还在吗。",
+      "继续盖楼，一楼一层往上叠。",
+      "今天也是平平无奇的一天。",
+      "来水楼打卡，混个脸熟。",
+      "搬个小板凳，水楼前排。",
+      "水一楼，各位大佬好。",
+      "今天有点困，来水楼醒醒神。",
+      "水楼盖得越来越高了。",
+      "来晚了，还是来水一楼。",
+      "路过水楼，留个脚印。",
+      "各位晚上好，来水一楼。",
+      "今天也是签到的一天。",
+      "水一下，接着潜水。",
+      "来看看水楼又长高了多少层。"
+    ]
+  },
+  "online": {
+    "enabled": true,
+    "mode": "always",
+    "start_time": "07:00",
+    "online_minutes": 120,
+    "offline_minutes": 30,
+    "repeat": true,
+    "heartbeat_min": 3,
+    "heartbeat_max": 6,
+    "jitter_seconds": 20,
+    "paths": [
+      "/",
+      "/whats-new/",
+      "/forums/water/"
+    ],
+    "retry_minutes": 10
+  },
+  "daemon": {
+    "window_start": "07:30",
+    "window_end": "11:30",
+    "daily_center": 0.4,
+    "daily_sigma_ratio": 0.2,
+    "scan_min_minutes": 45,
+    "scan_max_minutes": 110,
+    "first_scan_min_sec": 25,
+    "first_scan_max_sec": 90,
+    "quiet_start": "00:30",
+    "quiet_end": "07:00",
+    "quiet_jitter_min": 3,
+    "quiet_jitter_max": 25,
+    "tick_seconds": 10,
+    "auth_retry_minutes": 30,
+    "retry_daily_minutes": 60,
+    "retry_scan_minutes": 30,
+    "start_timeout_seconds": 6,
+    "stop_timeout_seconds": 12
+  },
+  "http": {
+    "timeout": 30,
+    "pace_min": 0.35,
+    "pace_max": 1.2
+  },
+  "human": {
+    "pause_scale": 1.0,
+    "typing_min": 0.16,
+    "typing_max": 0.32,
+    "typing_cap": 14.0
+  },
+  "ui": {
+    "refresh_seconds": 5,
+    "log_tail": 5,
+    "log_lines": 30
+  },
+  "logging": {
+    "max_bytes": 2097152,
+    "history_max_lines": 5000
+  },
+  "install": {
+    "mirrors": [
+      "https://pypi.tuna.tsinghua.edu.cn/simple",
+      "https://mirrors.aliyun.com/pypi/simple/",
+      "https://pypi.mirrors.ustc.edu.cn/simple/"
+    ]
+  }
+}

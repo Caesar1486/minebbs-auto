@@ -1,0 +1,768 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/Caesar1486/minebbs-auto/main/config.schema.json",
+  "title": "MineBBS 金粒管家 配置",
+  "description": "config.json 的结构说明。所有项都可省略，省略的自动用默认值（default）。改完存盘即生效，终端跑 `python3 minebbs_auto.py config` 看当前合并后的结果。",
+  "type": "object",
+  "additionalProperties": true,
+  "properties": {
+    "cookies": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "string"
+      },
+      "description": "登录 Cookie 字典；向导 / cookie 子命令自动写入，不要提交到仓库",
+      "default": {}
+    },
+    "user_agent": {
+      "type": "string",
+      "description": "请求头里的 User-Agent，默认是安卓 Chrome",
+      "default": "Mozilla/5.0 (Linux; Android 13; WDY-AN00) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Mobile Safari/537.36",
+      "minLength": 1
+    },
+    "random_delay_max": {
+      "type": "integer",
+      "description": "run --jitter 先随机等 0~N 秒再开始（0 = 不等）",
+      "default": 900,
+      "minimum": 0,
+      "maximum": 3600
+    },
+    "signin": {
+      "type": "object",
+      "additionalProperties": true,
+      "properties": {
+        "reward": {
+          "type": "integer",
+          "description": "签到一次奖励的金粒数，只用于界面回执显示",
+          "default": 50,
+          "minimum": 0
+        }
+      },
+      "description": "每日签到",
+      "default": {
+        "reward": 50
+      }
+    },
+    "bank": {
+      "type": "object",
+      "additionalProperties": true,
+      "properties": {
+        "auto_deposit": {
+          "type": "boolean",
+          "description": "签到后是否自动把钱包余额存进银行（开 / 关）",
+          "default": true
+        },
+        "deposit_reserve": {
+          "type": "number",
+          "description": "存银行时钱包保留的零钱，0 = 整数全存",
+          "default": 0.0,
+          "minimum": 0
+        },
+        "page_path": {
+          "type": "string",
+          "description": "银行页面路径",
+          "default": "/tool-shop/bank/",
+          "pattern": "^/[^\\s]*$"
+        },
+        "deposit_path": {
+          "type": "string",
+          "description": "存款表单提交地址",
+          "default": "/tool-shop/bank/1/deposit",
+          "pattern": "^/[^\\s]*$"
+        },
+        "tx_path": {
+          "type": "string",
+          "description": "金粒流水页面路径",
+          "default": "/credits/transactions/",
+          "pattern": "^/[^\\s]*$"
+        },
+        "tx_limit": {
+          "type": "integer",
+          "description": "账户概览显示最近几条流水",
+          "default": 8,
+          "minimum": 0,
+          "maximum": 100
+        }
+      },
+      "description": "论坛银行（Tool Shop 银行）：存款、流水",
+      "default": {
+        "auto_deposit": true,
+        "deposit_reserve": 0.0,
+        "page_path": "/tool-shop/bank/",
+        "deposit_path": "/tool-shop/bank/1/deposit",
+        "tx_path": "/credits/transactions/",
+        "tx_limit": 8
+      }
+    },
+    "red_packet": {
+      "type": "object",
+      "additionalProperties": true,
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "description": "红包巡检总开关（开 / 关）",
+          "default": true
+        },
+        "keywords": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "站内搜索关键词列表，每轮换一个",
+          "default": [
+            "红包",
+            "发红包",
+            "抢红包",
+            "金粒红包"
+          ],
+          "minItems": 1,
+          "uniqueItems": true
+        },
+        "title_keywords": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "版块 / 最新回复列表的标题过滤词",
+          "default": [
+            "红包",
+            "福利"
+          ],
+          "minItems": 1,
+          "uniqueItems": true
+        },
+        "forum": {
+          "type": "string",
+          "description": "轮转的水区版块 slug（链接里的 /forums/<slug>/）",
+          "default": "water",
+          "minLength": 1
+        },
+        "sources": {
+          "type": "object",
+          "additionalProperties": true,
+          "properties": {
+            "whats_new": {
+              "type": "boolean",
+              "description": "从全站「最新回复」列表找红包帖",
+              "default": true
+            },
+            "search": {
+              "type": "boolean",
+              "description": "用站内关键词搜索找红包帖",
+              "default": true
+            },
+            "forum_pages": {
+              "type": "boolean",
+              "description": "翻水区版块历史页找旧红包帖",
+              "default": true
+            }
+          },
+          "description": "sources",
+          "default": {
+            "whats_new": true,
+            "search": true,
+            "forum_pages": true
+          }
+        },
+        "whats_new_pages": {
+          "type": "integer",
+          "description": "每轮翻最新回复的页数",
+          "default": 2,
+          "minimum": 1,
+          "maximum": 20
+        },
+        "forum_pages_per_scan": {
+          "type": "integer",
+          "description": "每轮翻水区列表的页数（在总页数范围内轮转）",
+          "default": 3,
+          "minimum": 1,
+          "maximum": 50
+        },
+        "forum_total_pages": {
+          "type": "integer",
+          "description": "水区列表游标回绕的总页数",
+          "default": 40,
+          "minimum": 1,
+          "maximum": 500
+        },
+        "max_threads_per_scan": {
+          "type": "integer",
+          "description": "每轮最多进入检查几个帖子",
+          "default": 16,
+          "minimum": 1,
+          "maximum": 100
+        },
+        "recheck_hours": {
+          "type": "integer",
+          "description": "同一帖多久之后才重新检查（小时）",
+          "default": 6,
+          "minimum": 0
+        },
+        "claim_message": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "领红包时附带的留言语料，随机选一句",
+          "default": [
+            "感谢楼主的红包！",
+            "谢谢老板！",
+            "蹲到了，谢谢楼主～"
+          ],
+          "minItems": 1
+        },
+        "claimed_keep": {
+          "type": "integer",
+          "description": "state 里保留最近多少条已领红包记录",
+          "default": 200,
+          "minimum": 0
+        },
+        "checked_keep_days": {
+          "type": "integer",
+          "description": "已检查记录保留天数，0 = 永不过期",
+          "default": 30,
+          "minimum": 0
+        }
+      },
+      "description": "红包巡检：三路发现红包帖并领取",
+      "default": {
+        "enabled": true,
+        "keywords": [
+          "红包",
+          "发红包",
+          "抢红包",
+          "金粒红包"
+        ],
+        "title_keywords": [
+          "红包",
+          "福利"
+        ],
+        "forum": "water",
+        "sources": {
+          "whats_new": true,
+          "search": true,
+          "forum_pages": true
+        },
+        "whats_new_pages": 2,
+        "forum_pages_per_scan": 3,
+        "forum_total_pages": 40,
+        "max_threads_per_scan": 16,
+        "recheck_hours": 6,
+        "claim_message": [
+          "感谢楼主的红包！",
+          "谢谢老板！",
+          "蹲到了，谢谢楼主～"
+        ],
+        "claimed_keep": 200,
+        "checked_keep_days": 30
+      }
+    },
+    "water_reply": {
+      "type": "object",
+      "additionalProperties": true,
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "description": "官方水楼回帖开关（开 / 关）",
+          "default": true
+        },
+        "thread": {
+          "type": "string",
+          "description": "水楼帖的 slug（/threads/<slug>/）",
+          "default": "minebbs.1632",
+          "minLength": 1
+        },
+        "daily_max": {
+          "type": "integer",
+          "description": "每天最多回几帖",
+          "default": 1,
+          "minimum": 0,
+          "maximum": 50
+        },
+        "min_gap_hours": {
+          "type": "integer",
+          "description": "两次回帖的最小间隔（小时）",
+          "default": 4,
+          "minimum": 0
+        },
+        "used_keep": {
+          "type": "integer",
+          "description": "记住最近用过多少条语料，避免连着重复",
+          "default": 20,
+          "minimum": 0
+        },
+        "messages": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "回帖语料池，一条一句，随便换成自己的话",
+          "default": [
+            "今天也要元气满满地水一楼。",
+            "签到打卡，顺路来水楼转一圈。",
+            "路过，顺手顶一下水楼。",
+            "今天天气不错，来水楼冒个泡。",
+            "嗯，水一楼，证明我今天来过。",
+            "水楼好久没来了，继续盖楼。",
+            "冒个泡，今天也在努力攒金粒。",
+            "下午好，来水楼坐一会儿。",
+            "晚上好，水楼的各位还在吗。",
+            "继续盖楼，一楼一层往上叠。",
+            "今天也是平平无奇的一天。",
+            "来水楼打卡，混个脸熟。",
+            "搬个小板凳，水楼前排。",
+            "水一楼，各位大佬好。",
+            "今天有点困，来水楼醒醒神。",
+            "水楼盖得越来越高了。",
+            "来晚了，还是来水一楼。",
+            "路过水楼，留个脚印。",
+            "各位晚上好，来水一楼。",
+            "今天也是签到的一天。",
+            "水一下，接着潜水。",
+            "来看看水楼又长高了多少层。"
+          ],
+          "minItems": 1
+        }
+      },
+      "description": "官方水楼自动回帖",
+      "default": {
+        "enabled": true,
+        "thread": "minebbs.1632",
+        "daily_max": 1,
+        "min_gap_hours": 4,
+        "used_keep": 20,
+        "messages": [
+          "今天也要元气满满地水一楼。",
+          "签到打卡，顺路来水楼转一圈。",
+          "路过，顺手顶一下水楼。",
+          "今天天气不错，来水楼冒个泡。",
+          "嗯，水一楼，证明我今天来过。",
+          "水楼好久没来了，继续盖楼。",
+          "冒个泡，今天也在努力攒金粒。",
+          "下午好，来水楼坐一会儿。",
+          "晚上好，水楼的各位还在吗。",
+          "继续盖楼，一楼一层往上叠。",
+          "今天也是平平无奇的一天。",
+          "来水楼打卡，混个脸熟。",
+          "搬个小板凳，水楼前排。",
+          "水一楼，各位大佬好。",
+          "今天有点困，来水楼醒醒神。",
+          "水楼盖得越来越高了。",
+          "来晚了，还是来水一楼。",
+          "路过水楼，留个脚印。",
+          "各位晚上好，来水一楼。",
+          "今天也是签到的一天。",
+          "水一下，接着潜水。",
+          "来看看水楼又长高了多少层。"
+        ]
+      }
+    },
+    "online": {
+      "type": "object",
+      "additionalProperties": true,
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "description": "在线时长挂机总开关（开 / 关）",
+          "default": true
+        },
+        "mode": {
+          "type": "string",
+          "description": "always = 一直挂着不下线；schedule = 按计划上下线",
+          "default": "always",
+          "enum": [
+            "always",
+            "schedule"
+          ]
+        },
+        "start_time": {
+          "type": "string",
+          "description": "schedule 模式：每天第一次上线时刻（HH:MM）",
+          "default": "07:00",
+          "pattern": "^([01]?\\d|2[0-3]):[0-5]\\d$",
+          "examples": [
+            "07:00"
+          ]
+        },
+        "online_minutes": {
+          "type": "integer",
+          "description": "schedule 模式：每次上线挂多久（分钟）",
+          "default": 120,
+          "minimum": 1,
+          "maximum": 1440
+        },
+        "offline_minutes": {
+          "type": "integer",
+          "description": "schedule 模式：下线休息多久后再上线（分钟）",
+          "default": 30,
+          "minimum": 0,
+          "maximum": 1440
+        },
+        "repeat": {
+          "type": "boolean",
+          "description": "schedule 模式：下线后是否循环再上线（false = 每天只挂一段）",
+          "default": true
+        },
+        "heartbeat_min": {
+          "type": "integer",
+          "description": "两次心跳的最小间隔（分钟），要小于论坛的在线判定阈值",
+          "default": 3,
+          "minimum": 0.5,
+          "maximum": 14
+        },
+        "heartbeat_max": {
+          "type": "integer",
+          "description": "两次心跳的最大间隔（分钟）",
+          "default": 6,
+          "minimum": 0.5,
+          "maximum": 14
+        },
+        "jitter_seconds": {
+          "type": "integer",
+          "description": "每次心跳时刻随机提前 / 推迟的秒数（0 = 不抖）",
+          "default": 20,
+          "minimum": 0,
+          "maximum": 120
+        },
+        "paths": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^/[^\\s]*$"
+          },
+          "description": "心跳轮流访问的页面路径列表",
+          "default": [
+            "/",
+            "/whats-new/",
+            "/forums/water/"
+          ],
+          "minItems": 1
+        },
+        "retry_minutes": {
+          "type": "integer",
+          "description": "心跳失败（非 WAF / 登录问题）后多久再试（分钟）",
+          "default": 10,
+          "minimum": 1
+        }
+      },
+      "description": "在线时长挂机：定时心跳，保持账号在线",
+      "default": {
+        "enabled": true,
+        "mode": "always",
+        "start_time": "07:00",
+        "online_minutes": 120,
+        "offline_minutes": 30,
+        "repeat": true,
+        "heartbeat_min": 3,
+        "heartbeat_max": 6,
+        "jitter_seconds": 20,
+        "paths": [
+          "/",
+          "/whats-new/",
+          "/forums/water/"
+        ],
+        "retry_minutes": 10
+      }
+    },
+    "daemon": {
+      "type": "object",
+      "additionalProperties": true,
+      "properties": {
+        "window_start": {
+          "type": "string",
+          "description": "每日任务时间窗起点（HH:MM）",
+          "default": "07:30",
+          "pattern": "^([01]\\d|2[0-3]):[0-5]\\d$",
+          "examples": [
+            "07:30"
+          ]
+        },
+        "window_end": {
+          "type": "string",
+          "description": "每日任务时间窗终点（HH:MM）",
+          "default": "11:30",
+          "pattern": "^([01]\\d|2[0-3]):[0-5]\\d$",
+          "examples": [
+            "11:30"
+          ]
+        },
+        "daily_center": {
+          "type": "number",
+          "description": "正态分布中心在窗口里的位置：0=开头，1=末尾",
+          "default": 0.4,
+          "minimum": 0,
+          "maximum": 1
+        },
+        "daily_sigma_ratio": {
+          "type": "number",
+          "description": "正态分布标准差 = 窗口长度 × 该比例",
+          "default": 0.2,
+          "minimum": 0.01,
+          "maximum": 1
+        },
+        "scan_min_minutes": {
+          "type": "integer",
+          "description": "两次红包巡检的最小间隔（分钟）",
+          "default": 45,
+          "minimum": 1
+        },
+        "scan_max_minutes": {
+          "type": "integer",
+          "description": "两次红包巡检的最大间隔（分钟）",
+          "default": 110,
+          "minimum": 1
+        },
+        "first_scan_min_sec": {
+          "type": "integer",
+          "description": "守护启动后第一次巡检的最短等待（秒）",
+          "default": 25,
+          "minimum": 0
+        },
+        "first_scan_max_sec": {
+          "type": "integer",
+          "description": "守护启动后第一次巡检的最长等待（秒）",
+          "default": 90,
+          "minimum": 0
+        },
+        "quiet_start": {
+          "type": "string",
+          "description": "夜间静默段起点（HH:MM），这段不排巡检",
+          "default": "00:30",
+          "pattern": "^([01]\\d|2[0-3]):[0-5]\\d$",
+          "examples": [
+            "00:30"
+          ]
+        },
+        "quiet_end": {
+          "type": "string",
+          "description": "夜间静默段终点（HH:MM）",
+          "default": "07:00",
+          "pattern": "^([01]\\d|2[0-3]):[0-5]\\d$",
+          "examples": [
+            "07:00"
+          ]
+        },
+        "quiet_jitter_min": {
+          "type": "integer",
+          "description": "静默结束后再随机等几分钟（下限）",
+          "default": 3,
+          "minimum": 0
+        },
+        "quiet_jitter_max": {
+          "type": "integer",
+          "description": "静默结束后再随机等几分钟（上限）",
+          "default": 25,
+          "minimum": 0
+        },
+        "tick_seconds": {
+          "type": "integer",
+          "description": "守护主循环的轮询间隔（秒）",
+          "default": 10,
+          "minimum": 1
+        },
+        "auth_retry_minutes": {
+          "type": "integer",
+          "description": "遇到 WAF / 登录失效后多久再试（分钟）",
+          "default": 30,
+          "minimum": 0
+        },
+        "retry_daily_minutes": {
+          "type": "integer",
+          "description": "每日任务异常后多久重试（分钟）",
+          "default": 60,
+          "minimum": 0
+        },
+        "retry_scan_minutes": {
+          "type": "integer",
+          "description": "红包巡检异常后多久重试（分钟）",
+          "default": 30,
+          "minimum": 0
+        },
+        "start_timeout_seconds": {
+          "type": "integer",
+          "description": "daemon start 等进程起来的最长时间（秒）",
+          "default": 6,
+          "minimum": 1
+        },
+        "stop_timeout_seconds": {
+          "type": "integer",
+          "description": "daemon stop 等进程退出的最长时间（秒）",
+          "default": 12,
+          "minimum": 1
+        }
+      },
+      "description": "后台守护进程：每日任务时间、巡检节奏、静默时段",
+      "default": {
+        "window_start": "07:30",
+        "window_end": "11:30",
+        "daily_center": 0.4,
+        "daily_sigma_ratio": 0.2,
+        "scan_min_minutes": 45,
+        "scan_max_minutes": 110,
+        "first_scan_min_sec": 25,
+        "first_scan_max_sec": 90,
+        "quiet_start": "00:30",
+        "quiet_end": "07:00",
+        "quiet_jitter_min": 3,
+        "quiet_jitter_max": 25,
+        "tick_seconds": 10,
+        "auth_retry_minutes": 30,
+        "retry_daily_minutes": 60,
+        "retry_scan_minutes": 30,
+        "start_timeout_seconds": 6,
+        "stop_timeout_seconds": 12
+      }
+    },
+    "http": {
+      "type": "object",
+      "additionalProperties": true,
+      "properties": {
+        "timeout": {
+          "type": "integer",
+          "description": "单次请求超时（秒）",
+          "default": 30,
+          "minimum": 1,
+          "maximum": 600
+        },
+        "pace_min": {
+          "type": "number",
+          "description": "每次请求后停顿的下限（秒）",
+          "default": 0.35,
+          "minimum": 0
+        },
+        "pace_max": {
+          "type": "number",
+          "description": "每次请求后停顿的上限（秒）",
+          "default": 1.2,
+          "minimum": 0
+        }
+      },
+      "description": "网络请求超时与请求间隔",
+      "default": {
+        "timeout": 30,
+        "pace_min": 0.35,
+        "pace_max": 1.2
+      }
+    },
+    "human": {
+      "type": "object",
+      "additionalProperties": true,
+      "properties": {
+        "pause_scale": {
+          "type": "number",
+          "description": "所有操作间停顿的倍率：1=默认，2=慢一倍",
+          "default": 1.0,
+          "minimum": 0,
+          "maximum": 10
+        },
+        "typing_min": {
+          "type": "number",
+          "description": "打字时间：每字最少秒数",
+          "default": 0.16,
+          "minimum": 0
+        },
+        "typing_max": {
+          "type": "number",
+          "description": "打字时间：每字最多秒数",
+          "default": 0.32,
+          "minimum": 0
+        },
+        "typing_cap": {
+          "type": "number",
+          "description": "单次打字时间的上限（秒）",
+          "default": 14.0,
+          "minimum": 1
+        }
+      },
+      "description": "像人一点的停顿、打字节奏",
+      "default": {
+        "pause_scale": 1.0,
+        "typing_min": 0.16,
+        "typing_max": 0.32,
+        "typing_cap": 14.0
+      }
+    },
+    "ui": {
+      "type": "object",
+      "additionalProperties": true,
+      "properties": {
+        "refresh_seconds": {
+          "type": "integer",
+          "description": "主菜单无操作时多少秒刷新一次状态",
+          "default": 5,
+          "minimum": 1
+        },
+        "log_tail": {
+          "type": "integer",
+          "description": "守护页显示最近几行日志",
+          "default": 5,
+          "minimum": 0,
+          "maximum": 200
+        },
+        "log_lines": {
+          "type": "integer",
+          "description": "「看完整日志」显示几行",
+          "default": 30,
+          "minimum": 1,
+          "maximum": 2000
+        }
+      },
+      "description": "交互面板的刷新与日志显示",
+      "default": {
+        "refresh_seconds": 5,
+        "log_tail": 5,
+        "log_lines": 30
+      }
+    },
+    "logging": {
+      "type": "object",
+      "additionalProperties": true,
+      "properties": {
+        "max_bytes": {
+          "type": "integer",
+          "description": "daemon.log 超过多少字节轮转成 .1（默认 2MB）",
+          "default": 2097152,
+          "minimum": 0
+        },
+        "history_max_lines": {
+          "type": "integer",
+          "description": "history.jsonl 最多保留多少行，0 = 不限",
+          "default": 5000,
+          "minimum": 0
+        }
+      },
+      "description": "daemon.log 与 history.jsonl 的体积控制",
+      "default": {
+        "max_bytes": 2097152,
+        "history_max_lines": 5000
+      }
+    },
+    "install": {
+      "type": "object",
+      "additionalProperties": true,
+      "properties": {
+        "mirrors": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^https?://"
+          },
+          "description": "缺依赖时依次尝试的 pip 镜像地址",
+          "default": [
+            "https://pypi.tuna.tsinghua.edu.cn/simple",
+            "https://mirrors.aliyun.com/pypi/simple/",
+            "https://pypi.mirrors.ustc.edu.cn/simple/"
+          ]
+        }
+      },
+      "description": "缺依赖时自动 pip 安装",
+      "default": {
+        "mirrors": [
+          "https://pypi.tuna.tsinghua.edu.cn/simple",
+          "https://mirrors.aliyun.com/pypi/simple/",
+          "https://pypi.mirrors.ustc.edu.cn/simple/"
+        ]
+      }
+    }
+  }
+}

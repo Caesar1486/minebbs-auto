@@ -22,6 +22,8 @@ python3 tests/ui_pty_test.py               # 44×42 伪终端抓屏，需要 pyt
 
 安装了 `jsonschema` 时，配置一致性测试会额外用 `config.schema.json` 校验示例配置。CI 在 Ubuntu 和 macOS 的 Python 3.10 / 3.12 上跑同一套单元测试。
 
+安装脚本改动后至少跑 `sh -n install.sh` 和 `sh install.sh --dir /tmp/mb-install-test --no-run`（会从 GitHub 下载当前 Release 文件）。
+
 ## 改动约定
 
 - 主程序都在 `minebbs_auto.py`，第三方依赖只允许 `requests`；新增依赖需要充分理由。
@@ -30,9 +32,15 @@ python3 tests/ui_pty_test.py               # 44×42 伪终端抓屏，需要 pyt
 - 每个函数和类带中文 docstring；注释说明「为什么」，不复述代码。
 - 提交信息用中文，一句话说清改动。
 - 文档保持平实：直接写用法和实现，不写套话。
+- 安装脚本 `install.sh`（Linux / macOS / Termux）和 `install.ps1`（Windows）只做引导：装 Python、下载文件、调 `doctor`、进向导、`daemon start`。下载清单在脚本顶部的 `FILES`，增删文件时两边一起改。
 
 ## 发布
 
 1. 更新 `minebbs_auto.py` 里的 `VERSION` 和 `CHANGELOG.md`。
 2. 打标签并推送：`git tag vX.Y.Z && git push origin vX.Y.Z`。
-3. 发布 Release：`gh release create vX.Y.Z -F notes.md`，或在 GitHub 页面填写说明。
+3. 发布 Release 并上传资产（安装脚本的 `releases/latest/download/<file>` 直链依赖这些资产）：
+
+   ```bash
+   gh release create vX.Y.Z -t "vX.Y.Z" -F notes.md \
+     minebbs_auto.py config.example.json config.schema.json install.sh install.ps1
+   ```

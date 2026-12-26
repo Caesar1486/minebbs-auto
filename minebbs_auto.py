@@ -52,7 +52,7 @@ import time
 import unicodedata
 from datetime import datetime, timedelta
 
-VERSION = "2.1.1"
+VERSION = "2.2.0"
 BASE = "https://www.minebbs.com"
 
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -3114,10 +3114,20 @@ def daemon_start():
     env = dict(os.environ)
     env["PYTHONUNBUFFERED"] = "1"
     logf = open(LOG_PATH, "a", encoding="utf-8")
+    cmd = [sys.executable, os.path.abspath(__file__), "daemon", "run"]
+    popen_kw = {}
+    if os.name == "nt":
+        # Windows 下用 pythonw.exe 脱离控制台；关掉安装窗口后守护继续跑
+        pyw = os.path.join(os.path.dirname(sys.executable), "pythonw.exe")
+        if os.path.exists(pyw):
+            cmd[0] = pyw
+        popen_kw["creationflags"] = 0x00000008 | 0x00000200  # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
+    else:
+        popen_kw["start_new_session"] = True
     p = subprocess.Popen(
-        [sys.executable, os.path.abspath(__file__), "daemon", "run"],
+        cmd,
         stdout=logf, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
-        start_new_session=True, env=env, cwd=APP_DIR,
+        env=env, cwd=APP_DIR, **popen_kw,
     )
     wait = max(1.0, float(_d_get(load_config(), "start_timeout_seconds", 6) or 6))
     for _ in range(max(1, int(wait / 0.3))):

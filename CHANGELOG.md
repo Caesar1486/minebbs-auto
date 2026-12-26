@@ -2,6 +2,17 @@
 
 格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [2.2.0] - 2026-12-26
+
+### 新增
+- 一键安装脚本 `install.sh`（Linux / macOS / Android Termux）与 `install.ps1`（Windows PowerShell）：检查并安装 Python 3.8+，从 Release 资产下载 `minebbs_auto.py`、`config.example.json`、`config.schema.json`，运行 `doctor` 装好 `requests`，没有 Cookie 时直接进入向导，完成后自动 `daemon start`。
+- `install.sh` 支持 `--dir`（安装目录）、`--no-run`（只装不启动）、`--no-daemon`（不自动开守护）；Windows 对应环境变量 `MINEBBS_DIR`、`MINEBBS_NO_RUN=1`、`MINEBBS_NO_DAEMON=1`。重复运行即升级，`config.json`、`state.json` 等运行数据保留。
+- `minebbs_auto.py`、`config.example.json`、`config.schema.json`、`install.sh`、`install.ps1` 作为 Release 资产上传，安装脚本优先走 `releases/latest/download/` 直链，取不到再从 `main` 分支下载。
+- README 与 `docs/使用说明.md` 增加一条命令安装的说明，`docs/方案与规范.md`、`docs/测试报告.md` 同步。
+
+### 改进
+- Windows 下 `daemon start` 优先用同目录的 `pythonw.exe` 启动守护，并加 `DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP`，关掉终端窗口后守护继续运行。
+
 ## [2.1.1] - 2026-12-26
 
 ### 文档
@@ -48,6 +59,7 @@
 ### 新增
 - 每日签到、自动存银行、交互面板、`run` / `status` / `cookie` 命令。
 
+[2.2.0]: https://github.com/Caesar1486/minebbs-auto/compare/v2.1.1...v2.2.0
 [2.1.1]: https://github.com/Caesar1486/minebbs-auto/compare/v2.1.0...v2.1.1
 [2.1.0]: https://github.com/Caesar1486/minebbs-auto/releases/tag/v2.1.0
 [2.0.0]: https://github.com/Caesar1486/minebbs-auto/releases/tag/v2.0.0

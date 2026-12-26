@@ -18,6 +18,8 @@
 
 The tool is a single Python file with one dependency (`requests`, auto-installed when missing). Start it for an interactive panel with a first-run wizard, or run `daemon start` to let it handle everything on a randomized schedule. Cookies are stored only in the local `config.json` (mode 600) and sent only to minebbs.com.
 
+One command installs everything: `curl -fsSL https://raw.githubusercontent.com/Caesar1486/minebbs-auto/main/install.sh | sh` (Windows PowerShell: `irm https://raw.githubusercontent.com/Caesar1486/minebbs-auto/main/install.ps1 | iex`). It checks Python, downloads the latest release to `~/minebbs-auto`, installs the dependency, walks you through the Cookie wizard, and starts the daemon.
+
 It also keeps your account online: the forum counts online time from the gap between two visits, so a heartbeat page view every 3–6 minutes keeps the clock running. For a schedule instead, set `online.mode` to `schedule` and choose when to go online, how long to stay, and how long to rest before the next round.
 
 New to Cookies? A Cookie is the login pass your browser keeps after you sign in to minebbs.com, and the tool needs a copy of it to act as you. [docs/使用说明.md](docs/使用说明.md) §4 explains it in plain Chinese, with steps for desktop and phone.
@@ -37,7 +39,7 @@ New to Cookies? A Cookie is the login pass your browser keeps after you sign in 
 
 ## 文档
 
-- [使用说明](docs/使用说明.md)：从装 Python 到开机自启，Cookie 是什么、怎么拿、过期怎么换的完整步骤
+- [使用说明](docs/使用说明.md)：一条命令安装、开机自启，Cookie 是什么、怎么拿、过期怎么换的完整步骤
 - [配置说明](docs/配置说明.md)：`config.json` 逐项含义、默认值与常见改法
 - [方案与规范](docs/方案与规范.md)：行为边界、节奏设计、接口与状态文件
 - [测试报告](docs/测试报告.md)：单元测试、界面测试、真实动作与守护进程测试记录
@@ -45,6 +47,32 @@ New to Cookies? A Cookie is the login pass your browser keeps after you sign in 
 - [参与开发](CONTRIBUTING.md)：本地运行、测试与提交约定
 
 ## 安装
+
+一条命令完成下载、装依赖、配置向导和启动守护进程。
+
+**Linux / macOS / Android Termux**：
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Caesar1486/minebbs-auto/main/install.sh | sh
+```
+
+**Windows**（PowerShell）：
+
+```powershell
+irm https://raw.githubusercontent.com/Caesar1486/minebbs-auto/main/install.ps1 | iex
+```
+
+脚本依次做这些事：
+
+1. 检查系统里的 Python 3.8+，没有就通过系统包管理器（apt / dnf / pacman / apk / `pkg` / `brew` / `winget`）装上；
+2. 把最新版的 `minebbs_auto.py`、`config.example.json`、`config.schema.json` 下载到 `~/minebbs-auto`（Windows 为 `%USERPROFILE%\minebbs-auto`）；
+3. 运行 `doctor` 装好 `requests`；
+4. 没有 Cookie 时直接进入向导，已有 Cookie 则跳过；
+5. 自动 `daemon start` 把后台守护进程跑起来，并打印面板和日志的打开命令。
+
+要改安装目录：`curl -fsSL .../install.sh | sh -s -- --dir ~/apps/minebbs-auto`。`--no-run` 只安装不启动，`--no-daemon` 进向导但不自动开守护。Windows 上用环境变量 `MINEBBS_DIR`、`MINEBBS_NO_RUN=1`、`MINEBBS_NO_DAEMON=1`。升级时重跑同一条命令即可，`config.json`、`state.json` 和日志都会保留。
+
+也可以手动安装：
 
 1. 获取代码。
 
@@ -201,7 +229,7 @@ WantedBy=default.target
 - 在线时长按「相邻两次访问的间隔」累计，心跳间隔必须明显小于论坛的判定阈值；默认 3–6 分钟一次，不要将 `online.heartbeat_max` 调到 15 分钟以上。
 - 红包只领公开可领的帖子，有口令或条件的帖子会被跳过；已领过或已领完的帖子页面仍可能显示表单，程序以钱包差额判断，将其记入已检查、隔 `recheck_hours` 再看。
 - 水楼回帖不增加金粒（论坛流水里没有对应记录），该功能用于满足水区版规的活跃要求。
-- Windows 下的后台守护通过 `pythonw` 任务计划或手动 `daemon start` 运行，`daemon stop` 依赖 pid 文件，异常退出后可能需要手动清理 `daemon.pid`。
+- Windows 下 `daemon start` 会用同目录的 `pythonw.exe` 拉起守护进程，关掉终端窗口不影响运行；如果异常退出，可能需要在任务管理器结束残留进程或手动删除 `daemon.pid`。
 
 ## 更新记录
 

@@ -35,5 +35,11 @@ jobs:
       - name: Compile
         run: python -m py_compile minebbs_auto.py tests/test_parsers.py tests/ui_pty_test.py
 
+      - name: 安装脚本语法检查
+        shell: pwsh
+        run: |
+          if ($IsLinux -or $IsMacOS) { sh -n install.sh; if ($LASTEXITCODE -ne 0) { exit 1 } }
+          $null = [scriptblock]::Create((Get-Content -Raw -LiteralPath "install.ps1"))
+
       - name: Unit tests
         run: python -m unittest discover -s tests -v

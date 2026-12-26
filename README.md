@@ -20,6 +20,8 @@ The whole tool is a single Python file with one dependency (`requests`, auto-ins
 
 It also keeps your account online around the clock: the forum counts online time from the gap between two visits, so a heartbeat page view every 3–6 minutes keeps the clock running. Prefer a schedule? Set `online.mode` to `schedule` and pick when to go online, how long to stay, and how long to rest before the next round.
 
+Never handled a Cookie before? A Cookie is just the login pass your browser keeps after you sign in to minebbs.com; the tool needs a copy of it to act as you. [docs/使用说明.md](docs/使用说明.md) §4 explains it in plain Chinese, with step-by-step instructions for desktop and phone.
+
 ## 功能
 
 - **每日签到**：读取首页签到卡片状态，未签到则提交 `mjc-signin-form`，一次 +50 金粒。
@@ -35,7 +37,7 @@ It also keeps your account online around the clock: the forum counts online time
 
 ## 文档
 
-- [使用说明](docs/使用说明.md)：从装 Python 到开机自启、Cookie 过期怎么救的完整步骤
+- [使用说明](docs/使用说明.md)：从装 Python 到开机自启，Cookie 是什么、怎么拿、过期怎么换的完整步骤
 - [配置说明](docs/配置说明.md)：`config.json` 逐项含义、默认值与常见改法
 - [方案与规范](docs/方案与规范.md)：行为红线、仿真节奏、接口与状态文件
 - [测试报告](docs/测试报告.md)：单元测试、界面测试、真实动作与守护进程测试记录
@@ -57,13 +59,21 @@ It also keeps your account online around the clock: the forum counts online time
    python3 minebbs_auto.py
    ```
 
-3. 第一次启动进入向导，按提示贴上 Cookie，回答几个开关问题即可。
+3. 第一次启动进入向导，按提示贴上 Cookie（是什么、怎么拿见下一节），回答几个开关问题即可。
 
 也可以先手动复制一份示例配置再按向导修改：
 
 ```bash
 cp config.example.json config.json
 ```
+
+## Cookie 是什么，从哪来
+
+Cookie 是浏览器帮你存的一小段文字。在 minebbs.com 输完账号密码登录后，论坛会给浏览器发一张「临时会员卡」；以后每次再打开论坛，浏览器都自动把它亮给论坛，论坛凭它认出你是谁，不用每页都重新登录。
+
+这个脚本没有浏览器，不会自己登录，所以要你把这张卡复制给它：在浏览器登录 minebbs.com 后，按 `F12` → **Network** → 刷新 → 点第一个 `minebbs.com` 请求 → 复制 **Request Headers** 里的 `Cookie` 整串（形如 `xf_user=...; xf_session=...; sl-session=...`），贴进第一次启动的向导，或者面板 `[07] 更新 Cookie`。
+
+它等同于你的登录状态，只存在本机 `config.json`（权限 600），只发给 minebbs.com，别发给别人、别贴进截图。手机怎么拿、每一步截图级的说明、过期怎么换，见[使用说明第 4 节](docs/使用说明.md)。
 
 ## 环境要求
 
@@ -185,7 +195,7 @@ WantedBy=default.target
 
 ## 已知限制
 
-- 雷池 WAF 的 `sl_jwt_session` 大约 1 小时过期。过期后请求会被拦在验证页，需要浏览器打开一次 minebbs.com 再把新的 Cookie 贴进面板 `[07]` 或 `cookie` 子命令。在线心跳同样会被拦下：守护进程会记一行日志、按 `daemon.auth_retry_minutes`（默认 30 分钟）退避重试，更新 Cookie 后自动接着挂。
+- 雷池 WAF 的 `sl_jwt_session` 大约 1 小时过期；论坛登录态也可能因改密码、在别处退出或被要求邮箱两步验证而失效。遇到时在浏览器重新登录 / 过验证，再按「Cookie 是什么」一节把新的 Cookie 贴进面板 `[07]` 或 `cookie` 子命令。在线心跳同样会被拦下：守护进程会记一行日志、按 `daemon.auth_retry_minutes`（默认 30 分钟）退避重试，更新 Cookie 后自动接着挂。
 - 在线时长按「相邻两次访问的间隔」累计，心跳间隔必须明显小于论坛的判定阈值；默认 3–6 分钟一次，别把 `online.heartbeat_max` 调到 15 分钟以上。
 - 红包只能领公开可领的帖子，需要口令或条件的不碰；已经领过或已被领完的帖子页面仍可能显示表单，程序以钱包差额判断，所以会把它们标成已检查、隔 `recheck_hours` 再来。
 - 水楼回帖实测不增加金粒（论坛流水里没有对应记录），保留它只是为了遵守版规里的活跃要求。

@@ -11,7 +11,7 @@
       "additionalProperties": {
         "type": "string"
       },
-      "description": "登录 Cookie 字典；向导 / cookie 子命令自动写入，不要提交到仓库",
+      "description": "登录 Cookie 字典（浏览器的登录凭证，见使用说明第 4 节）；向导 / cookie 子命令自动写入，不要提交到仓库",
       "default": {}
     },
     "user_agent": {

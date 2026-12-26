@@ -395,7 +395,7 @@ DEFAULT_CONFIG = {
 # 每个配置项的说明（`config` 子命令用来打印批注版）。
 # 键是点号路径，跟 DEFAULT_CONFIG 一一对应；改了默认值记得顺手改这里。
 CONFIG_NOTES = {
-    "cookies": "登录 Cookie 字典；向导 / cookie 子命令自动写入，不要提交到仓库",
+    "cookies": "登录 Cookie 字典（浏览器的登录凭证，见使用说明第 4 节）；向导 / cookie 子命令自动写入，不要提交到仓库",
     "user_agent": "请求头里的 User-Agent，默认是安卓 Chrome",
     "random_delay_max": "run --jitter 先随机等 0~N 秒再开始（0 = 不等）",
     "signin.reward": "签到一次奖励的金粒数，只用于界面回执显示",
@@ -1938,6 +1938,9 @@ def first_run_wizard(app):
     say("  " + gradient("✦ 欢迎使用 MineBBS 金粒管家", GOLD, MINT) + dim(f"  v{VERSION}"))
     say()
     say(hbox("第一次用，先把 Cookie 装上", [
+        "Cookie 是浏览器登录后的“通行证”，",
+        "脚本带上它才被论坛认成你。",
+        "",
         "1) 浏览器登录 www.minebbs.com",
         "2) 电脑：F12 → Network → 刷新",
         "   → 点同域请求 → 复制 Request",
@@ -2611,6 +2614,9 @@ class App:
         say("  " + gradient("🍪 更新登录 Cookie", GOLD, MINT))
         say()
         say(hbox("怎么拿 Cookie", [
+            "Cookie = 浏览器的登录凭证（通行证）",
+            "脚本带上它，论坛才认成你。",
+            "",
             "电脑 Chrome / Edge：",
             " 1. 打开 " + fg("www.minebbs.com", MINT) + " 并登录",
             " 2. F12 → Network → 刷新页面",

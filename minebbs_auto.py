@@ -59,7 +59,7 @@ import urllib.parse
 import urllib.request
 from datetime import datetime, timedelta
 
-VERSION = "2.4.0"
+VERSION = "2.4.1"
 BASE = "https://www.minebbs.com"
 
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -3233,8 +3233,8 @@ def daemon_stop():
 # ---------------------------------------------------------------------------
 
 REPO = "Caesar1486/minebbs-auto"
-UPDATE_API = "https://api.github.com/repos/Caesar1486/minebbs-auto/releases/latest"
 UPDATE_ASSET = "https://github.com/Caesar1486/minebbs-auto/releases/latest/download/minebbs_auto.py"
+UPDATE_MIRROR = "https://cdn.jsdelivr.net/gh/Caesar1486/minebbs-auto@main/minebbs_auto.py"
 
 
 def _http_get_bytes(url, timeout=30, limit=4 * 1024 * 1024):
@@ -3255,8 +3255,8 @@ def _ver_tuple(s):
     return tuple(nums)
 
 
-def _check_update_payload(data, tag):
-    """校验下载到的 minebbs_auto.py：大小、关键标记、版本号和语法；返回版本号。"""
+def _check_update_payload(data, tag=None):
+    """校验下载到的 minebbs_auto.py：大小、关键标记、版本号和语法；返回版本号。tag 非空时要求版本一致。"""
     if len(data) < 20000:
         raise ValueError("文件太小，不像完整程序")
     try:
@@ -3403,34 +3403,31 @@ def cmd_history(args):
 def cmd_update(args):
     """`update`：从 GitHub 最新 Release 取新版 minebbs_auto.py 并替换自身。"""
     say("当前版本  v" + VERSION)
-    try:
-        rel = json.loads(_http_get_bytes(UPDATE_API).decode("utf-8"))
-    except Exception as e:  # noqa
-        say("✗ 查不到最新版本：%s" % e)
+    raw = None
+    ver = ""
+    last_err = ""
+    for url in (UPDATE_ASSET, UPDATE_MIRROR):
+        try:
+            data = _http_get_bytes(url, limit=8 * 1024 * 1024)
+            ver = _check_update_payload(data)
+            raw = data
+            break
+        except Exception as e:  # noqa
+            last_err = str(e)
+    if raw is None:
+        say("✗ 查不到最新版本：%s" % last_err)
         say("  可以手动重跑安装脚本：curl -fsSL https://raw.githubusercontent.com/%s/main/install.sh | sh" % REPO)
         return 1
-    tag = str(rel.get("tag_name") or "").strip()
-    if not tag:
-        say("✗ Release 信息里没有版本号")
-        return 1
-    say("最新版本  " + tag)
-    newer = _ver_tuple(tag) > _ver_tuple(VERSION)
+    say("最新版本  v" + ver)
+    newer = _ver_tuple(ver) > _ver_tuple(VERSION)
     if not newer and not getattr(args, "force", False):
         say("✓ 已经是最新版")
         return 0
     if getattr(args, "check", False):
-        say("有新版本可用：v%s → %s" % (VERSION, tag))
+        say("有新版本可用：v%s → v%s" % (VERSION, ver))
         say("执行更新：python3 minebbs_auto.py update")
         return 0
-    url = ""
-    for a in rel.get("assets") or []:
-        if isinstance(a, dict) and a.get("name") == "minebbs_auto.py" and a.get("browser_download_url"):
-            url = a["browser_download_url"]
-            break
-    url = url or UPDATE_ASSET
     try:
-        raw = _http_get_bytes(url, limit=8 * 1024 * 1024)
-        ver = _check_update_payload(raw, tag)
         _apply_update(raw, os.path.abspath(__file__))
     except Exception as e:  # noqa
         say("✗ 更新失败：%s" % e)

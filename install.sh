@@ -23,7 +23,8 @@ set -u
 REPO="Caesar1486/minebbs-auto"
 RAW_BASE="https://raw.githubusercontent.com/$REPO/main"
 REL_BASE="https://github.com/$REPO/releases/latest/download"
-MIRROR_BASE="https://cdn.jsdelivr.net/gh/$REPO@main"
+# 镜像按当前 Release 标签固定，改版本号时同步改这一行
+MIRROR_BASE="https://cdn.jsdelivr.net/gh/$REPO@v2.4.1"
 FILES="minebbs_auto.py config.example.json config.schema.json"
 
 DIR="${MINEBBS_DIR:-$HOME/minebbs-auto}"

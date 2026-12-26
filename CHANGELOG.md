@@ -2,6 +2,12 @@
 
 格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [2.4.1] - 2026-12-26
+
+### 修复
+- `update` 改为直接请求 Release 资产直链（`releases/latest/download/`），不再依赖 GitHub API，避免未登录调用 API 时被 403 限流；GitHub 不通时再回退 jsDelivr 镜像。
+- `install.sh` / `install.ps1` 的 jsDelivr 镜像地址固定到当前 Release 标签（v2.4.1），避免分支缓存还没刷新时下到旧文件。
+
 ## [2.4.0] - 2026-12-26
 
 ### 新增
@@ -134,6 +140,7 @@
 ### 新增
 - 每日签到、自动存银行、交互面板、`run` / `status` / `cookie` 命令。
 
+[2.4.1]: https://github.com/Caesar1486/minebbs-auto/compare/v2.4.0...v2.4.1
 [2.4.0]: https://github.com/Caesar1486/minebbs-auto/compare/v2.3.7...v2.4.0
 [2.3.7]: https://github.com/Caesar1486/minebbs-auto/compare/v2.3.6...v2.3.7
 [2.3.6]: https://github.com/Caesar1486/minebbs-auto/compare/v2.3.5...v2.3.6

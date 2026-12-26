@@ -58,7 +58,7 @@ import urllib.parse
 import urllib.request
 from datetime import datetime, timedelta
 
-VERSION = "2.5.1"
+VERSION = "2.5.2"
 BASE = "https://www.minebbs.com"
 
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -3724,7 +3724,13 @@ def daemon_stop():
 
 REPO = "Caesar1486/minebbs-auto"
 UPDATE_ASSET = "https://github.com/Caesar1486/minebbs-auto/releases/latest/download/minebbs_auto.py"
-UPDATE_MIRROR = "https://cdn.jsdelivr.net/gh/Caesar1486/minebbs-auto@2/minebbs_auto.py"
+UPDATE_MIRRORS = (
+    "https://cdn.jsdelivr.net/gh/Caesar1486/minebbs-auto@2/minebbs_auto.py",
+    "https://gcore.jsdelivr.net/gh/Caesar1486/minebbs-auto@2/minebbs_auto.py",
+    "https://fastly.jsdelivr.net/gh/Caesar1486/minebbs-auto@2/minebbs_auto.py",
+    "https://testingcf.jsdelivr.net/gh/Caesar1486/minebbs-auto@2/minebbs_auto.py",
+)
+UPDATE_MIRROR = UPDATE_MIRRORS[0]  # 兼容旧引用；实际逐个镜像比较版本
 
 
 def _http_get_bytes(url, timeout=30, limit=4 * 1024 * 1024):
@@ -3896,14 +3902,26 @@ def cmd_update(args):
     raw = None
     ver = ""
     last_err = ""
-    for url in (UPDATE_ASSET, UPDATE_MIRROR):
+    best = None
+    candidates = [("GitHub", UPDATE_ASSET)] + [
+        ("镜像%d" % i, u) for i, u in enumerate(UPDATE_MIRRORS, 1)
+    ]
+    for label, url in candidates:
         try:
-            data = _http_get_bytes(url, limit=8 * 1024 * 1024)
-            ver = _check_update_payload(data)
-            raw = data
-            break
+            data = _http_get_bytes(url, timeout=20, limit=8 * 1024 * 1024)
+            v = _check_update_payload(data)
         except Exception as e:  # noqa
-            last_err = str(e)
+            last_err = "%s：%s" % (label, e)
+            continue
+        if label != "GitHub" and _ver_tuple(v) < _ver_tuple(VERSION):
+            last_err = "%s 还是旧版 v%s" % (label, v)
+            continue
+        if best is None or _ver_tuple(v) > _ver_tuple(best[0]):
+            best = (v, data, label)
+        if label == "GitHub":
+            break
+    if best is not None:
+        ver, raw, src = best
     if raw is None:
         say("✗ 查不到最新版本：%s" % last_err)
         say("  可以手动重跑安装脚本：curl -fsSL https://raw.githubusercontent.com/%s/main/install.sh | sh" % REPO)

@@ -15,7 +15,7 @@ python3 minebbs_auto.py
 ## 测试
 
 ```bash
-python3 -m unittest discover -s tests -v   # 单元测试，离线，74 项
+python3 -m unittest discover -s tests -v   # 单元测试，离线，76 项
 python3 tests/ui_pty_test.py               # 44×42 伪终端抓屏，需要 pyte，会联网拉首页和银行页
 python3 tests/ui_stability_test.py         # 离线 UI 稳定性：小终端静置/快速按键/错误态/自动刷新节奏，需要 pyte
 MINEBBS_HTTP=urllib python3 -m unittest discover -s tests -v   # 强制用标准库 HTTP 后端跑一遍

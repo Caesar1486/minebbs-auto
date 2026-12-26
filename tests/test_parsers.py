@@ -677,6 +677,55 @@ class TestHistoryUpdateAutostart(unittest.TestCase):
         with self.assertRaises(ValueError):
             ma._check_update_payload(b"too small", "v9.9.9")
 
+    def test_update_picks_highest_mirror(self):
+        def payload(v):
+            return ('#!/usr/bin/env python3\n# MineBBS minebbs_auto\nVERSION = "%s"\n' % v + "#" * 21000).encode("utf-8")
+
+        class Resp:
+            def __init__(self, data):
+                self.data = data
+
+        def fake_get(url, timeout=30, limit=4 * 1024 * 1024):
+            if "github.com" in url:
+                raise OSError("github 不通")
+            if "cdn.jsdelivr.net" in url:
+                return payload("2.5.1")
+            if "gcore.jsdelivr.net" in url:
+                return payload("2.5.2")
+            if "fastly.jsdelivr.net" in url:
+                return payload("2.5.0")
+            raise OSError("testingcf 超时")
+
+        args = argparse.Namespace(force=False, check=True)
+        buf = io.StringIO()
+        with mock.patch.object(ma, "VERSION", "2.5.0"), \
+                mock.patch.object(ma, "_http_get_bytes", fake_get), \
+                mock.patch("sys.stdout", buf):
+            rc = ma.cmd_update(args)
+        out = buf.getvalue()
+        self.assertEqual(rc, 0)
+        self.assertIn("最新版本  v2.5.2", out)
+        self.assertIn("v2.5.0 → v2.5.2", out)
+        self.assertNotIn("已经是最新版", out)
+
+    def test_update_rejects_downgrade_from_mirror(self):
+        def payload(v):
+            return ('#!/usr/bin/env python3\n# MineBBS minebbs_auto\nVERSION = "%s"\n' % v + "#" * 21000).encode("utf-8")
+
+        def fake_get(url, timeout=30, limit=4 * 1024 * 1024):
+            if "github.com" in url:
+                raise OSError("github 不通")
+            return payload("2.5.0")
+
+        args = argparse.Namespace(force=True, check=False)
+        buf = io.StringIO()
+        with mock.patch.object(ma, "_http_get_bytes", fake_get), \
+                mock.patch("sys.stdout", buf):
+            rc = ma.cmd_update(args)
+        out = buf.getvalue()
+        self.assertEqual(rc, 1)
+        self.assertIn("查不到最新版本", out)
+
     def test_apply_update_replaces_atomically(self):
         import tempfile
         with tempfile.TemporaryDirectory() as d:

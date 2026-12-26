@@ -2,6 +2,15 @@
 
 格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [2.5.2] - 2026-12-26
+
+### 改进
+- `update` 支持多镜像：GitHub Release 不通时依次请求 cdn / gcore / fastly / testingcf 4 个 jsDelivr 节点，校验载荷后取版本号最高的一个；低于当前版本的镜像载荷直接丢弃，避免某个节点缓存滞后导致误报「已经是最新版」或降级。
+- `install.sh`、`install.ps1` 的 jsDelivr 兜底从单个 cdn 节点改为依次尝试 gcore / cdn / fastly / testingcf，某节点连不上或连接被重置时自动换下一个；下载失败提示同步。
+
+### 测试
+- 新增 2 项离线单测（多镜像选最高版本、force 时拒绝旧版镜像）；单元测试共 76 项。
+
 ## [2.5.1] - 2026-12-26
 
 ### 修复
@@ -176,6 +185,7 @@
 ### 新增
 - 每日签到、自动存银行、交互面板、`run` / `status` / `cookie` 命令。
 
+[2.5.2]: https://github.com/Caesar1486/minebbs-auto/compare/v2.5.1...v2.5.2
 [2.5.1]: https://github.com/Caesar1486/minebbs-auto/compare/v2.5.0...v2.5.1
 [2.5.0]: https://github.com/Caesar1486/minebbs-auto/compare/v2.4.1...v2.5.0
 [2.4.1]: https://github.com/Caesar1486/minebbs-auto/compare/v2.4.0...v2.4.1

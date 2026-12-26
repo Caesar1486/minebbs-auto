@@ -36,7 +36,7 @@ New to Cookies? A Cookie is the login pass your browser keeps after you sign in 
 - **环境自检**：`doctor` 检查 Python 版本、终端、平台、HTTP 后端、目录和 Cookie 状态。
 - **交互面板**：主菜单状态卡显示钱包、银行、总资产、日息、签到、在线时长、社区数据与守护状态，空闲每 60 秒静默拉一次最新数据后整帧重画（`ui.live_refresh_seconds`），平时不按固定间隔刷屏；终端行数不够（< 38 行）或完整帧装上不下的自动切换成单张「今日状态」紧凑卡，20 行左右也能完整显示菜单，整帧一次写出并清掉回滚缓冲，不会留下半帧残影；账户概览是自动刷新的动态看板，展示个人主页里能读到的在线时长、注册时间、发帖、资源、获赞、积分、紫水晶、钻石、勋章和最近金粒流水，`q` 返回、`r` 立即刷新；主菜单支持 `1-9` 数字键直达，`↑` `↓` 或 `j` `k` 移动。粘贴 Cookie 时整串回显，方便确认没贴漏，44 列终端下盒子不折行。
 - **配置文件**：70 多项行为参数集中在 `config.json`，`python3 minebbs_auto.py config` 打印带批注的当前配置，`config.schema.json` 给编辑器提供悬浮提示与校验。
-- **维护命令**：`history` 看最近执行记录，`cookie --check` 检查 Cookie 是否有效，`autostart` 配置开机自启（Termux:Boot / systemd / launchd），`update` 从 GitHub 最新 Release 更新自身。
+- **维护命令**：`history` 看最近执行记录，`cookie --check` 检查 Cookie 是否有效，`autostart` 配置开机自启（Termux:Boot / systemd / launchd），`update` 从 GitHub 最新 Release 更新自身；GitHub 不通时依次取 4 个 jsDelivr 节点，比较版本后选最新的，某个节点缓存滞后不会误报或降级。
 
 ## 文档
 
@@ -71,7 +71,7 @@ New to Cookies? A Cookie is the login pass your browser keeps after you sign in 
 curl -fsSL https://raw.githubusercontent.com/Caesar1486/minebbs-auto/main/install.sh | sh
 ```
 
-如果 `raw.githubusercontent.com` 解析不了（部分移动网络会出现），把安装脚本地址换成 jsDelivr 镜像，脚本内部会自动走镜像下载文件：
+如果 `raw.githubusercontent.com` 解析不了（部分移动网络会出现），把安装脚本地址换成 jsDelivr 镜像，脚本内部会自动依次尝试 gcore / cdn / fastly / testingcf 节点下载文件：
 
 ```bash
 curl -fsSL https://cdn.jsdelivr.net/gh/Caesar1486/minebbs-auto@2/install.sh | sh
@@ -184,7 +184,7 @@ python3 minebbs_auto.py
 | `python3 minebbs_auto.py config [--json]` | 打印当前生效配置和每项说明（`--json` 输出脱敏 JSON） |
 | `python3 minebbs_auto.py doctor [--no-install]` | 环境自检，默认缺依赖时自动安装 |
 | `python3 minebbs_auto.py autostart enable\|disable\|status` | 配置开机自启（Termux:Boot / systemd 用户服务 / launchd） |
-| `python3 minebbs_auto.py update [--check] [--force]` | 检查并从 GitHub 最新 Release 更新 `minebbs_auto.py` |
+| `python3 minebbs_auto.py update [--check] [--force]` | 检查并更新 `minebbs_auto.py`：GitHub Release 优先，不通时试 4 个 jsDelivr 节点并取最高版本，拒绝旧版载荷 |
 
 ### 守护进程与开机自启
 

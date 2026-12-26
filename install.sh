@@ -23,8 +23,8 @@ set -u
 REPO="Caesar1486/minebbs-auto"
 RAW_BASE="https://raw.githubusercontent.com/$REPO/main"
 REL_BASE="https://github.com/$REPO/releases/latest/download"
-# 镜像按当前 Release 标签固定，改版本号时同步改这一行
-MIRROR_BASE="https://cdn.jsdelivr.net/gh/$REPO@2"
+# jsDelivr 多节点兜底（@2 = 最新 2.x 标签），某个节点被重置或缓存滞后时换下一个
+MIRROR_BASES="https://gcore.jsdelivr.net/gh/$REPO@2 https://cdn.jsdelivr.net/gh/$REPO@2 https://fastly.jsdelivr.net/gh/$REPO@2 https://testingcf.jsdelivr.net/gh/$REPO@2"
 FILES="minebbs_auto.py config.example.json config.schema.json"
 
 DIR="${MINEBBS_DIR:-$HOME/minebbs-auto}"
@@ -415,11 +415,19 @@ for f in $FILES; do
         mv -f "$tmp" "$DIR/$f"
     elif fetch_show "$RAW_BASE/$f" "$tmp" "$f"; then
         mv -f "$tmp" "$DIR/$f"
-    elif fetch_show "$MIRROR_BASE/$f" "$tmp" "$f"; then
-        mv -f "$tmp" "$DIR/$f"
     else
-        rm -f "$tmp"
-        die "下载失败：$f（检查网络能否访问 github.com 或 cdn.jsdelivr.net）"
+        fetched=0
+        for base in $MIRROR_BASES; do
+            if fetch_show "$base/$f" "$tmp" "$f"; then
+                mv -f "$tmp" "$DIR/$f"
+                fetched=1
+                break
+            fi
+        done
+        if [ "$fetched" != "1" ]; then
+            rm -f "$tmp"
+            die "下载失败：$f（检查网络能否访问 github.com 或任一 jsDelivr 镜像）"
+        fi
     fi
     ok "$f（已下载完 · $(human_size "$(file_size "$DIR/$f")")）"
 done

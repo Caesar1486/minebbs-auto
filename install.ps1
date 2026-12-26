@@ -16,7 +16,13 @@ $ErrorActionPreference = "Stop"
 $Repo = "Caesar1486/minebbs-auto"
 $RawBase = "https://raw.githubusercontent.com/$Repo/main"
 $RelBase = "https://github.com/$Repo/releases/latest/download"
-$MirrorBase = "https://cdn.jsdelivr.net/gh/$Repo@2"  # 2 = 最新 2.x 标签
+# jsDelivr 多节点兜底（@2 = 最新 2.x 标签）
+$MirrorBases = @(
+    "https://gcore.jsdelivr.net/gh/$Repo@2",
+    "https://cdn.jsdelivr.net/gh/$Repo@2",
+    "https://fastly.jsdelivr.net/gh/$Repo@2",
+    "https://testingcf.jsdelivr.net/gh/$Repo@2"
+)
 $Files = @("minebbs_auto.py", "config.example.json", "config.schema.json")
 
 if ($env:MINEBBS_DIR) { $Dir = $env:MINEBBS_DIR } else { $Dir = Join-Path $HOME "minebbs-auto" }
@@ -80,7 +86,7 @@ foreach ($f in $Files) {
     $dest = Join-Path $Dir $f
     $tmp = "$dest.download"
     $got = $false
-    foreach ($base in @($RelBase, $RawBase, $MirrorBase)) {
+    foreach ($base in (@($RelBase, $RawBase) + $MirrorBases)) {
         try {
             Invoke-WebRequest -Uri "$base/$f" -OutFile $tmp -UseBasicParsing -TimeoutSec 30
             if ((Test-Path $tmp) -and ((Get-Item $tmp).Length -gt 0)) {
@@ -92,7 +98,7 @@ foreach ($f in $Files) {
     }
     if (-not $got) {
         Remove-Item -Force -ErrorAction SilentlyContinue $tmp
-        Test-Fail "下载失败：$f（检查网络能否访问 github.com 或 cdn.jsdelivr.net）"
+        Test-Fail "下载失败：$f（检查网络能否访问 github.com 或任一 jsDelivr 镜像）"
         return
     }
 }

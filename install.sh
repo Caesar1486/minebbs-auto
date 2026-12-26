@@ -35,6 +35,19 @@ if [ -t 1 ] && [ "${TERM:-}" != "dumb" ]; then
     TTY_UI=1
 fi
 
+# 轮询间隔（毫秒）与终端列数，进度行按列数选宽/窄两套格式，始终只占一行
+TICK_MS=100
+sleep 0.1 2>/dev/null || TICK_MS=1000
+COLS=80
+if command -v stty >/dev/null 2>&1 && [ -r /dev/tty ]; then
+    _sz=$(stty size </dev/tty 2>/dev/null)
+    _c=${_sz#* }
+    case "$_c" in
+        ''|*[!0-9]*) ;;
+        *) [ "$_c" -ge 30 ] && COLS=$_c ;;
+    esac
+fi
+
 info() { printf '  %s\n' "$*"; }
 step() { printf '\n▸ %s\n' "$*"; }
 ok()   { printf '  ✓ %s\n' "$*"; }
@@ -187,6 +200,41 @@ human_size() {  # 字节数 → 198 KB / 1.2 MB
     fi
 }
 
+size_short() {  # 窄格式：198K / 1.2M / 512B
+    b="$1"
+    if [ "$b" -ge 1048576 ]; then
+        printf '%d.%dM' $((b / 1048576)) $(( (b % 1048576) * 10 / 1048576 ))
+    elif [ "$b" -ge 1024 ]; then
+        printf '%dK' $((b / 1024))
+    else
+        printf '%dB' "$b"
+    fi
+}
+
+size_pair() {  # 已下载 / 总大小，同单位：67/146 KB
+    a="$1"; b="$2"
+    if [ "$b" -ge 1048576 ]; then
+        printf '%d.%d/%d.%d MB' $((a / 1048576)) $(( (a % 1048576) * 10 / 1048576 )) \
+            $((b / 1048576)) $(( (b % 1048576) * 10 / 1048576 ))
+    elif [ "$b" -ge 1024 ]; then
+        printf '%d/%d KB' $((a / 1024)) $((b / 1024))
+    else
+        printf '%d/%d B' "$a" "$b"
+    fi
+}
+
+size_pair_short() {  # 窄格式：67/146K
+    a="$1"; b="$2"
+    if [ "$b" -ge 1048576 ]; then
+        printf '%d.%d/%d.%dM' $((a / 1048576)) $(( (a % 1048576) * 10 / 1048576 )) \
+            $((b / 1048576)) $(( (b % 1048576) * 10 / 1048576 ))
+    elif [ "$b" -ge 1024 ]; then
+        printf '%d/%dK' $((a / 1024)) $((b / 1024))
+    else
+        printf '%d/%dB' "$a" "$b"
+    fi
+}
+
 url_size() {  # 取下载地址的文件大小（字节），取不到输出 0
     n=""
     if command -v curl >/dev/null 2>&1; then
@@ -221,25 +269,70 @@ spin_char() {  # 帧号 → 旋转一格：| / - \
     esac
 }
 
-draw_bar() {  # 进度行：draw_bar 文件名 已下载字节 总字节 帧号
+draw_bar() {  # 进度行：draw_bar 文件名 已下载字节 总字节 帧号；始终单行原地刷新
     label="$1"; now="$2"; total="$3"; frame="${4:-0}"
     spin=$(spin_char "$frame")
+
     dots=""
+    pct=-1
     if [ "$total" -gt 0 ]; then
         pct=$((now * 100 / total))
         [ "$pct" -gt 100 ] && pct=100
         [ "$pct" -lt 0 ] && pct=0
-        # 前面按进度加小点：20% 一个，最多 5 个
-        n=$((pct * 5 / 100))
+        n=$((pct * 5 / 100))  # 20% 一个点，最多 5 个
         i=0
-        while [ "$i" -lt "$n" ]; do dots="${dots}·"; i=$((i + 1)); done
-        if [ -n "$dots" ]; then
-            printf '\r  %s %s %s (已下载 %d%%)\033[K' "$spin" "$dots" "$label" "$pct"
+        while [ "$i" -lt "$n" ]; do dots="${dots}."; i=$((i + 1)); done
+    fi
+    head="$spin"
+    [ -n "$dots" ] && head="$dots $spin"
+
+    # 网速按轮询帧数估算：已下载字节 / 已过时间
+    speed=0
+    if [ "$frame" -gt 0 ]; then
+        speed=$((now * 1000 / (frame * TICK_MS)))
+    fi
+    speed_txt="—"
+    [ "$speed" -gt 0 ] && speed_txt="$(human_size "$speed")/s"
+    speed_short="—"
+    [ "$speed" -gt 0 ] && speed_short="$(size_short "$speed")/s"
+
+    eta=""
+    if [ "$total" -gt 0 ] && [ "$speed" -gt 0 ]; then
+        eta=$(( (total - now) / speed ))
+        [ "$eta" -lt 0 ] && eta=0
+        if [ "$eta" -ge 60 ]; then
+            eta="$((eta / 60))m$((eta % 60))s"
         else
-            printf '\r  %s %s (已下载 %d%%)\033[K' "$spin" "$label" "$pct"
+            eta="${eta}s"
+        fi
+    fi
+
+    if [ "$COLS" -ge 78 ]; then
+        # 宽终端：文件名 + 完整信息
+        if [ "$total" -gt 0 ]; then
+            if [ -n "$eta" ]; then
+                printf '\r  %s %s (已下载 %d%% · %s · %s · 剩余 %s)\033[K' \
+                    "$head" "$label" "$pct" "$(size_pair "$now" "$total")" "$speed_txt" "$eta"
+            else
+                printf '\r  %s %s (已下载 %d%% · %s · %s)\033[K' \
+                    "$head" "$label" "$pct" "$(size_pair "$now" "$total")" "$speed_txt"
+            fi
+        else
+            printf '\r  %s %s (已下载 %s · %s)\033[K' "$head" "$label" "$(human_size "$now")" "$speed_txt"
         fi
     else
-        printf '\r  %s %s (已下载 %s)\033[K' "$spin" "$label" "$(human_size "$now")"
+        # 窄终端（44 列）：不显示文件名，信息收进括号，保证一行
+        if [ "$total" -gt 0 ]; then
+            if [ -n "$eta" ]; then
+                printf '\r  %s (%d%% · %s · %s · 剩%s)\033[K' \
+                    "$head" "$pct" "$(size_pair_short "$now" "$total")" "$speed_short" "$eta"
+            else
+                printf '\r  %s (%d%% · %s · %s)\033[K' \
+                    "$head" "$pct" "$(size_pair_short "$now" "$total")" "$speed_short"
+            fi
+        else
+            printf '\r  %s (已下载 %s · %s)\033[K' "$head" "$(size_short "$now")" "$speed_short"
+        fi
     fi
 }
 

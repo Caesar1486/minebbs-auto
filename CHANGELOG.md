@@ -2,6 +2,13 @@
 
 格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [2.3.6] - 2026-12-26
+
+### 改进
+- 进度行的点和转圈图标改成 `.. /` 的顺序（英文点 `.` 在前、旋转图标在后），点仍按每 20% 加一个、最多 5 个。
+- 括号里补上基本信息：已下载百分比、已下载/总大小、实时网速、剩余时间；终端宽度 78 列以上显示文件名和完整信息，44 列窄终端自动收成 `.. - (61% · 89/146K · 55K/s · 剩1s)`，始终只用一行、原地刷新。
+- 下完仍然清行显示 `✓ 文件名（已下载完 · 大小）`。
+
 ## [2.3.5] - 2026-12-26
 
 ### 改进
@@ -107,6 +114,7 @@
 ### 新增
 - 每日签到、自动存银行、交互面板、`run` / `status` / `cookie` 命令。
 
+[2.3.6]: https://github.com/Caesar1486/minebbs-auto/compare/v2.3.5...v2.3.6
 [2.3.5]: https://github.com/Caesar1486/minebbs-auto/compare/v2.3.4...v2.3.5
 [2.3.4]: https://github.com/Caesar1486/minebbs-auto/compare/v2.3.3...v2.3.4
 [2.3.3]: https://github.com/Caesar1486/minebbs-auto/compare/v2.3.2...v2.3.3

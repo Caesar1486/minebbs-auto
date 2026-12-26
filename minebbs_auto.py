@@ -59,7 +59,7 @@ import urllib.parse
 import urllib.request
 from datetime import datetime, timedelta
 
-VERSION = "2.6.4"
+VERSION = "2.6.5"
 BASE = "https://www.minebbs.com"
 
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -1593,6 +1593,24 @@ def _page_error(html):
 _VIP_PRICE_RE = re.compile(r"([\d,]+(?:\.\d+)?)\s*(金粒|钻石|紫水晶)\s*(?:/\s*([^\s<，,;；)）]+))?")
 _VIP_PURCHASE_RE = re.compile(r'(?:href|action)=["\'](/account/upgrades/(\d+)/purchase[^"\']*)["\']')
 
+# 官方公告里的 VIP 套餐档位。
+# 来源：
+#   - 2020-04-22《MineBBSのVIP会员正式推出》 https://www.minebbs.com/threads/minebbs-vip.3703/
+#     月度会员 1000 金粒/月。
+#   - 2021-02-18《增加半年、年度VIP套餐》 https://www.minebbs.com/threads/vip.6170/
+#     公告截图列出：兑换月度会员 1000金粒/月、兑换半年会员 5000金粒/半年、
+#     兑换年度会员 10000金粒/年；并注明「需等现有套餐过期后才能兑换新套餐」。
+# 实测当前账号在会员有效期内打开 /account/upgrades 时，XenForo 只渲染
+# 「已购买升级资格」区块，其他档位不出现在 HTML 里。因此当页面只解析出一个
+# 有效中的已购套餐、没有任何购买入口时，用这份官方公告目录补齐展示；它只作
+# 参考价，不生成购买入口。等会员过期、页面重新列出可购套餐后，解析结果会按
+# 套餐名合并并采用页面上的最新价格与真实入口。
+KNOWN_VIP_PLANS = (
+    {"name": "兑换月度会员", "cost": 1000.0, "currency": "金粒", "period": "月"},
+    {"name": "兑换半年会员", "cost": 5000.0, "currency": "金粒", "period": "半年"},
+    {"name": "兑换年度会员", "cost": 10000.0, "currency": "金粒", "period": "年"},
+)
+
 
 def _vip_option_price_text(opt):
     """把一个套餐的「价格 + 币种 + 周期」拼成可读文本。"""
@@ -1683,6 +1701,58 @@ def _parse_vip_option_block(block, heading=""):
     }
 
 
+def _vip_plan_core_name(name):
+    """把套餐名压成核心词，用于匹配公告目录与页面上的同名档位。
+
+    「兑换月度会员」「月度会员」「月度VIP」都归一成「月度」；只做名称匹配，
+    价格和购买入口始终以页面解析结果为准。
+    """
+    s = re.sub(r"\s+", "", str(name or ""))
+    for token in ("兑换", "VIP", "vip", "会员"):
+        s = s.replace(token, "")
+    return s
+
+
+def _fill_active_vip_catalog(options, now):
+    """会员有效期内页面只显示已购套餐时，补齐官方公告里的其他档位。
+
+    仅在「页面只解析出一个已购且未到期、没有购买入口的套餐」时补齐，避免在
+    已经能列出可购套餐的页面上多塞条目；补出来的项带 catalog=True，
+    不生成 purchase_url，续费流程仍只认页面上的真实购买入口。
+    """
+    if len(options) != 1:
+        return options
+    only = options[0]
+    if only.get("purchase_url"):
+        return options
+    ts = only.get("expires_ts")
+    if ts is None or ts <= now:
+        return options
+    out = list(options)
+    for plan in KNOWN_VIP_PLANS:
+        core = _vip_plan_core_name(plan["name"])
+        exists = False
+        for o in out:
+            oc = _vip_plan_core_name(o.get("name"))
+            if oc and (oc == core or (plan["period"] and oc == plan["period"])):
+                exists = True
+                break
+            if (o.get("period") == plan["period"] and o.get("currency") == plan["currency"]
+                    and o.get("cost") == plan["cost"]):
+                exists = True
+                break
+        if not exists:
+            out.append({
+                "name": plan["name"], "cost": plan["cost"],
+                "currency": plan["currency"], "period": plan["period"],
+                "upgrade_id": None, "purchase_url": None,
+                "expires_ts": None, "expires_text": "",
+                "purchased": False, "available": False,
+                "catalog": True, "source": "official_announcement",
+            })
+    return out
+
+
 def _dedupe_vip_options(options):
     """同名或同升级 ID 的项合并。
 
@@ -1719,6 +1789,9 @@ def _dedupe_vip_options(options):
             for k in ("purchase_url", "upgrade_id", "cost", "currency", "period"):
                 if purchase_src.get(k) not in (None, ""):
                     base[k] = purchase_src[k]
+            # 页面给出真实入口后，这一项不再是公告参考价
+            base["catalog"] = False
+            base["source"] = "page"
         if expiry_src is not None:
             base["expires_ts"] = expiry_src.get("expires_ts")
             base["expires_text"] = expiry_src.get("expires_text") or ""
@@ -1862,6 +1935,7 @@ def parse_vip(html, now=None):
         }
         options.append(opt)
     options = _dedupe_vip_options(options)
+    options = _fill_active_vip_catalog(options, now)
 
     d = {
         "active": False, "name": "", "expires_ts": None, "expires_text": "",
@@ -1998,6 +2072,9 @@ def do_vip_renew(client, cfg, force=False, dry_run=False, option=None):
             res["reason"] = "没有找到可购买套餐「%s」" % pref
         else:
             res["reason"] = "选定的套餐「%s」在当前页面没有购买入口" % pref
+            res["plan"] = matched.get("name") or str(pref)
+            if matched.get("cost") is not None:
+                res["cost"] = float(matched["cost"])
         return res
     if cost is None:
         cost = vc.get("cost_gold", 1000) or 1000
@@ -2717,16 +2794,76 @@ def parse_inventory(html):
     return out
 
 
+def parse_shop_item_detail(html):
+    """解析道具详情页的购买条件与钱包余额。
+
+    返回 {group, limit, stock, wallet: {金粒/钻石/紫水晶: float}, notice}。
+    详情页把可购买用户组、限购、库存放在 pairs 行里；钱包在 block wallet 的
+    dt/dd 中。买之前先读这些，能在提交表单前拦住余额不足，并把权限限制说清楚。
+    """
+    def _pair(label):
+        m = re.search(r'<dt>\s*' + re.escape(label) + r'\s*</dt>\s*<dd[^>]*>(.*?)</dd>',
+                      html, re.S)
+        return _unescape_text(m.group(1)) if m else ""
+
+    wallet = {}
+    for cur in ("金粒", "钻石", "紫水晶"):
+        m = re.search(r'<dt>\s*' + cur + r'\s*</dt>\s*<dd[^>]*>\s*([\d,.]+)\s*</dd>',
+                      html, re.S)
+        if m:
+            wallet[cur] = _num(m.group(1))
+    notice = ""
+    nm = re.search(r'<div[^>]*class="[^"]*\bbbWrapper\b[^"]*"[^>]*>(.*?)</div>', html, re.S)
+    if nm:
+        notice = _unescape_text(nm.group(1))
+    return {
+        "group": _pair("可购买用户组"),
+        "limit": _pair("限购"),
+        "stock": _pair("库存"),
+        "wallet": wallet,
+        "notice": notice,
+    }
+
+
+def _xf_response_error(text):
+    """从 XenForo 响应（HTML 片段或 JSON）里取错误说明，没有返回空串。"""
+    err = _page_error(text)
+    if err:
+        return err
+    s = str(text or "").strip()
+    if not s.startswith("{"):
+        return ""
+    try:
+        d = json.loads(s)
+    except Exception:
+        return ""
+    if not isinstance(d, dict):
+        return ""
+    if d.get("error"):
+        return _unescape_text(str(d["error"]))
+    errs = d.get("errors")
+    if isinstance(errs, list) and errs:
+        first = errs[0]
+        if isinstance(first, dict):
+            return _unescape_text(str(first.get("message") or first.get("error") or ""))
+        return _unescape_text(str(first))
+    if d.get("message") and str(d.get("status") or "").lower() not in ("ok", ""):
+        return _unescape_text(str(d["message"]))
+    return ""
+
+
 def do_buy_item(client, cfg, item_id, confirm=False):
     """买一个工具商店商品（/tool-shop/<id>/purchase 的 overlay 表单）。
 
     这是花钱操作：调用方必须显式确认（confirm=True 或用户输入 --yes）。
-    返回 dict：{ok, item, price, currency, message}；表单找不到/出错抛异常或 ok=False。
+    返回 dict：{ok, item, price, currency, message, group, limit, wallet, balance_ok}；
+    表单找不到/出错抛异常或 ok=False。余额不足会在提交表单前直接返回原因。
     """
     sid = str(int(item_id))
     shop_path = "/tool-shop/%s/" % sid
     purchase_path = "/tool-shop/%s/purchase" % sid
-    res = {"ok": False, "item": None, "price": None, "currency": "", "message": ""}
+    res = {"ok": False, "item": None, "price": None, "currency": "", "message": "",
+           "group": "", "limit": "", "wallet": {}, "balance_ok": True}
     status, html = client.get(shop_path)
     if is_waf(status, html):
         raise WafBlocked()
@@ -2749,11 +2886,26 @@ def do_buy_item(client, cfg, item_id, confirm=False):
     if p:
         res["price"] = _num(p.group(1))
         res["currency"] = p.group(2)
+    detail = parse_shop_item_detail(html)
+    res["group"] = detail.get("group") or ""
+    res["limit"] = detail.get("limit") or ""
+    res["wallet"] = detail.get("wallet") or {}
     on_sale = bool(re.search(r'href="/tool-shop/%s/purchase"' % sid, html))
     res["available"] = on_sale
+    # 余额前置检查：金额明确且页面读到了对应币种余额，不足就不打开购买页、不提交
+    if res["price"] is not None and res["currency"] and res["currency"] in res["wallet"]:
+        have = res["wallet"][res["currency"]]
+        if have + 1e-9 < res["price"]:
+            res["balance_ok"] = False
+            res["message"] = "余额不足：需要 %s %s，当前只有 %s %s（差 %s）" % (
+                fmt_money(res["price"]), res["currency"],
+                fmt_money(have), res["currency"], fmt_money(res["price"] - have))
+            return res
     if not confirm:
         if not on_sale:
             res["message"] = "未确认，没有提交购买（该商品当前已售罄或已下架）"
+        elif res["group"] and res["group"] not in ("无限制", "不限"):
+            res["message"] = "未确认，没有提交购买（该道具仅限「%s」购买）" % res["group"]
         else:
             res["message"] = "未确认，没有提交购买"
         return res
@@ -2782,26 +2934,44 @@ def do_buy_item(client, cfg, item_id, confirm=False):
     })
     if is_waf(status, rh):
         raise WafBlocked()
-    err = _page_error(rh)
+    err = _xf_response_error(rh)
     if err:
         res["message"] = "购买失败：" + err
         return res
-    # 确认：背包页出现该商品，或响应里有成功字样
-    ok = False
+    # 响应里的成功信号：XenForo overlay 成功时返回 JSON {"status":"ok","_redirect":...}
+    resp_ok = False
+    sresp = str(rh or "").strip()
+    if sresp.startswith("{"):
+        try:
+            jr = json.loads(sresp)
+            if isinstance(jr, dict) and str(jr.get("status") or "").lower() == "ok":
+                resp_ok = True
+        except Exception:
+            pass
+    if not resp_ok and any(k in rh for k in ("购买成功", "已购买", "成功购买", "兑换成功")):
+        resp_ok = True
+    # 再查背包页：能看到该商品就确认成功
+    inv_ok = False
     try:
         st2, ih = client.get("/tool-shop/inventory/")
         if is_waf(st2, ih):
             raise WafBlocked()
         if st2 == 200 and res["item"] and res["item"][:6] in ih:
-            ok = True
+            inv_ok = True
     except WafBlocked:
         raise
     except Exception:  # noqa
         pass
-    if not ok and any(k in rh for k in ("购买成功", "已购买", "成功购买")):
-        ok = True
+    ok = inv_ok or resp_ok
     res["ok"] = ok
-    res["message"] = "购买成功" if ok else "提交了购买表单，但没在背包里看到商品（可能余额不足或站点限制）"
+    if ok:
+        res["message"] = ("购买成功" if inv_ok or not resp_ok
+                          else "购买成功（背包页暂时没刷新出来，可稍后手动查看）")
+    else:
+        hint = ""
+        if res["group"] and res["group"] not in ("无限制", "不限"):
+            hint = "；该道具仅限「%s」购买" % res["group"]
+        res["message"] = "提交了购买表单，但页面没有返回成功提示（可能余额不足、限购或权限不足%s）" % hint
     return res
 
 
@@ -5456,7 +5626,7 @@ class App:
                 price_label = _vip_option_price_text(sel)
             else:
                 price_label = "%s %s / 月" % (fmt_money(float(cost)), sel.get("currency") or "金粒")
-            label = "续费价" if len(opts) <= 1 else "所选套餐价"
+            label = "续费价" if len(opts) <= 1 else "套餐价"
             lines.append(kv(label, price_label, GOLD))
             auto_on = bool(vc.get("auto_renew", False))
             lines.append(kv("自动续费", "● 已开启" if auto_on else "○ 已关闭（默认）", GREEN if auto_on else DIMC))
@@ -5477,6 +5647,9 @@ class App:
             entry = sel.get("purchase_url") or v.get("purchase_url")
             if entry and (len(opts) <= 1 or sel.get("purchase_url")):
                 lines.append(kv("入口", entry, MINT))
+            if sel.get("catalog"):
+                lines.append(fg(cut("提示 该档为官方公告参考价（有效期内页面不展示）"), AMBER))
+                lines.append(fg(cut("到期后以兑换页实际价格与入口为准"), AMBER))
             secs = [("VIP 会员", lines)]
             # 多套餐时把页面里的所有档位都列出来，可用 ↑↓ 切换；单套餐不重复占屏
             if len(opts) > 1:
@@ -5491,6 +5664,8 @@ class App:
                         tags.append("当前")
                     if o.get("purchase_url"):
                         tags.append("可购")
+                    elif o.get("catalog"):
+                        tags.append("公告价")
                     elif o.get("expires_ts") is not None and o.get("purchased"):
                         tags.append("有效期内无入口")
                     name = o.get("name") or "未命名套餐"
@@ -5910,6 +6085,9 @@ class App:
                 cost = float(cost)
                 reserve = float(vc.get("min_gold_reserve", 100) or 0)
                 wallet = (self.snap or {}).get("wallet")
+                if sel and not sel.get("purchase_url") and v.get("active"):
+                    meta["note"] = "「%s」有效期内无购买入口，到期后才可兑换" % plan_name
+                    continue
                 if isinstance(wallet, (int, float)) and wallet < cost + reserve:
                     meta["note"] = "钱包 %s 金粒不够：续费「%s」要 %s，且保留 %s" % (
                         fmt_money(wallet), plan_name, fmt_money(cost), fmt_money(reserve))
@@ -5956,9 +6134,34 @@ class App:
                     meta["note"] = "%s 当前%s，不能购买" % (
                         item.get("title") or ("商品 #%d" % sid), item.get("status") or "不可购买")
                     continue
+                # 先只读拉一次详情页：拿准确价格、可购买用户组、钱包余额；
+                # 余额不足直接拦下，权限限制写进确认提示，避免提交后才报错。
+                try:
+                    pre = spin("读取商品信息 …",
+                               lambda: do_buy_item(self.client, self.cfg, sid, confirm=False))
+                except WafBlocked:
+                    self.err = "waf"
+                    exit_if_auth()
+                    return
+                except Exception as e:  # noqa
+                    meta["note"] = "读取商品信息出错：" + str(e)[:50]
+                    continue
+                if not pre.get("available", True):
+                    meta["note"] = "%s 当前已售罄或已下架，不能购买" % (
+                        pre.get("item") or item.get("title") or ("商品 #%d" % sid))
+                    continue
+                if pre.get("balance_ok") is False:
+                    meta["note"] = str(pre.get("message") or "余额不足，不能购买")
+                    continue
+                price = pre.get("price") if pre.get("price") is not None else item.get("price")
+                currency = pre.get("currency") or item.get("currency") or ""
                 desc = "%s，价格约 %s %s" % (
-                    item["title"], fmt_money(item.get("price")), item.get("currency") or "")
-                if not ask_yn("确认花货币购买 %s？买错不退" % desc, False):
+                    pre.get("item") or item["title"], fmt_money(price), currency)
+                warn = ""
+                group = str(pre.get("group") or "").strip()
+                if group and group not in ("无限制", "不限"):
+                    warn = "（注意：该道具仅限「%s」购买）" % group
+                if not ask_yn("确认花货币购买 %s%s？买错不退" % (desc, warn), False):
                     continue
                 try:
                     br = spin("提交购买 …", lambda: do_buy_item(self.client, self.cfg, sid, confirm=True))
@@ -7380,7 +7583,12 @@ def cmd_vip(args):
                 tags = []
                 if o.get("purchased") or o.get("expires_ts") is not None:
                     tags.append("当前")
-                tags.append("可购" if o.get("purchase_url") else "无购买入口")
+                if o.get("purchase_url"):
+                    tags.append("可购")
+                elif o.get("catalog"):
+                    tags.append("公告价")
+                else:
+                    tags.append("无购买入口")
                 say("    %s %s · %s · %s" % (
                     mark, o.get("name") or "未命名套餐", _vip_option_price_text(o), " / ".join(tags)))
         elif vip.get("cost") is not None:

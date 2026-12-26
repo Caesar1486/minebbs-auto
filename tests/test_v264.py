@@ -423,8 +423,9 @@ class TestVipMultiPlanV264(_Base):
         self.assertEqual(v["options"][0]["purchased"], True)
         self.assertEqual(v["options"][0]["available"], True)
 
-    def test_real_page_shape_single_plan(self):
-        # 与真实 /account/upgrades 页面同构的最小片段（无外层 li 以外差异）
+    def test_real_page_shape_active_only_fills_catalog(self):
+        # 真实 /account/upgrades 页面在会员有效期内只渲染已购月度；v2.6.5 起
+        # 用官方公告目录补齐半年/年度参考档位（不生成购买入口）。
         html = (
             '<h2 class="block-header">已购买升级资格</h2>'
             '<ul class="block-body listPlain"><li><div><dl class="formRow"><dt>'
@@ -437,9 +438,11 @@ class TestVipMultiPlanV264(_Base):
         v = ma.parse_vip(html, now=1798280000)
         self.assertTrue(v["active"])
         self.assertEqual(v["days_left"], 2)
-        self.assertEqual(len(v["options"]), 1)
+        self.assertEqual(len(v["options"]), 3)
         self.assertEqual(v["options"][0]["period"], "月")
         self.assertEqual(v["options"][0]["cost"], 1000.0)
+        self.assertTrue(v["options"][1].get("catalog"))
+        self.assertTrue(v["options"][2].get("catalog"))
 
 
 class TestBuyItemV264(_Base):

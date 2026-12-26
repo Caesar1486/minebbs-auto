@@ -192,7 +192,7 @@ def main():
         ("1", ["账户", "动态", "最近金粒流水", "忧渊(老婆控)", "银行", "4,967.00",
                "VIP", "2天", "12/28 20:03", "提醒 1", "私信 0"]),
         ("2", ["汇总", "按事件汇总", "资源销售", "流水明细", "VeinMiner", "净增"]),
-        ("3", ["VIP 会员", "有效中", "兑换月度会员", "续费价", "自动续费", "说明"]),
+        ("3", ["VIP 会员", "有效中", "兑换月度会员", "套餐价", "自动续费", "说明"]),
         ("4", ["提醒（最近", "有人回复了你的主题", "私信（最近", "测试私信会话",
                "我的资源", "Wisp 移动光源"]),
         ("5", ["排行榜", "金粒榜", "Alice", "12,000 金粒", "我的排名", "第 2 名"]),
@@ -267,7 +267,8 @@ app._pause = lambda: None
     check(stats.get("saved") == 2, "v 开关自动续费应保存 2 次，实际 %s" % stats.get("saved"))
     check(stats.get("export") == 1, "c 导出 CSV 应调用 1 次，实际 %s" % stats.get("export"))
     check(stats.get("deposit") == 1, "d 存银行应调用 1 次，实际 %s" % stats.get("deposit"))
-    check(stats.get("buy") == [[17, True]], "b 买商品应确认购买 17，实际 %s" % stats.get("buy"))
+    check(stats.get("buy") == [[17, False], [17, True]],
+          "b 买商品应先只读核对再确认购买 17，实际 %s" % stats.get("buy"))
     plain_raw = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", raw)
     check("发帖榜" in plain_raw, "↓ 应切到第二张榜（发帖榜）")
     print("[5] 动作键：saved=%s export=%s deposit=%s buy=%s rc=%s" % (

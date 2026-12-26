@@ -58,7 +58,7 @@ import urllib.parse
 import urllib.request
 from datetime import datetime, timedelta
 
-VERSION = "2.5.0"
+VERSION = "2.5.1"
 BASE = "https://www.minebbs.com"
 
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -193,12 +193,26 @@ def short_time(s):
     return clip(s, 14)
 
 
+def draw_frame(lines):
+    """整帧一次写出：清屏（含回滚）→ 回家 → 整段文本，避免半帧残影。"""
+    sys.stdout.write("\033[3J\033[2J\033[H" + "\n".join(lines) + "\n")
+    sys.stdout.flush()
+
+
 def term_cols():
     """当前终端列数；取不到就按 46 列算。"""
     try:
         return shutil.get_terminal_size((46, 40)).columns
     except Exception:
         return 46
+
+
+def term_rows():
+    """当前终端行数；取不到就按 40 行算。"""
+    try:
+        return shutil.get_terminal_size((46, 40)).lines
+    except Exception:
+        return 40
 
 
 def ui_width():
@@ -395,7 +409,7 @@ DEFAULT_CONFIG = {
 
     # ── 界面 ──────────────────────────────────────────────────────────
     "ui": {
-        "refresh_seconds": 5,          # 主菜单无操作时多少秒刷新一次状态
+        "refresh_seconds": 5,          # 主菜单等待按键的轮询间隔（不按这个间隔重画）
         "live_refresh_seconds": 60,    # 主菜单空闲时多少秒自动拉一次最新数据（0 = 不自动拉）
         "log_tail": 5,                 # 守护页显示最近几行日志
         "log_lines": 30,               # 「看完整日志」显示几行
@@ -480,8 +494,8 @@ CONFIG_NOTES = {
     "human.typing_min": "打字时间：每字最少秒数",
     "human.typing_max": "打字时间：每字最多秒数",
     "human.typing_cap": "单次打字时间的上限（秒）",
-    "ui.refresh_seconds": "主菜单无操作时多少秒刷新一次状态",
-    "ui.live_refresh_seconds": "主菜单空闲时多少秒自动拉一次最新账户数据（0 = 不自动拉）",
+    "ui.refresh_seconds": "主菜单等待按键的轮询间隔（秒）；不会按这个间隔重画，只在按键或到 live_refresh_seconds 时重画",
+    "ui.live_refresh_seconds": "主菜单和账户看板空闲时多少秒自动拉一次最新数据（0 = 不自动拉）",
     "ui.log_tail": "守护页显示最近几行日志",
     "ui.log_lines": "「看完整日志」显示几行",
     "logging.max_bytes": "daemon.log 超过多少字节轮转成 .1（默认 2MB）",
@@ -1855,8 +1869,14 @@ def _clear_line():
     sys.stdout.flush()
 
 
+def scan_spin_label(cfg):
+    """红包巡检转圈文案：把单轮时间上限一起标出来。"""
+    lim = float((cfg.get("red_packet") or {}).get("scan_timeout_seconds", 60) or 0)
+    return "最多 %g 秒，到点自动收工" % lim if lim else "不限时"
+
+
 def spin(label, fn):
-    """在转圈动画里跑 fn()；返回 fn 的返回值。非 TTY 直接跑。"""
+    """在转圈动画里跑 fn()；返回 fn 的返回值。非 TTY 直接跑。label 可以是函数。"""
     if not sys.stdout.isatty():
         return fn()
     result = {}
@@ -1875,7 +1895,8 @@ def spin(label, fn):
     t0 = time.time()
     while t.is_alive():
         fr = SPIN_FRAMES[i % len(SPIN_FRAMES)]
-        sys.stdout.write("\r\033[2K  " + fg(fr, GOLD) + " " + label + dim(f"  {time.time() - t0:.1f}s"))
+        text = label() if callable(label) else label
+        sys.stdout.write("\r\033[2K  " + fg(fr, GOLD) + " " + str(text) + dim(f"  {time.time() - t0:.1f}s"))
         sys.stdout.flush()
         i += 1
         time.sleep(0.08)
@@ -1918,8 +1939,8 @@ def count_up(prefix, value, suffix, duration=0.55):
 
 
 def screen_clear():
-    """清屏并把光标挪到左上角。"""
-    sys.stdout.write("\033[2J\033[H")
+    """清屏（含回滚缓冲区）并把光标挪到左上角。"""
+    sys.stdout.write("\033[3J\033[2J\033[H")
     sys.stdout.flush()
 
 
@@ -2225,8 +2246,11 @@ class App:
         self.last_live = time.time()
 
     # ---- 画面 -----------------------------------------------------------
-    def _status_box(self, W):
-        """主菜单上方的状态卡：账户资产 + 签到 + 在线 + 守护。"""
+    def _status_box(self, W, compact=False):
+        """主菜单上方的状态卡：账户资产 + 签到 + 在线 + 守护。
+
+        compact=True 时压成一张不到 8 行的小卡，给行数较少的手机终端用。
+        """
         if self.err == "no_cookie":
             return hbox("还没配置 Cookie", [
                 "先去 www.minebbs.com 登录，把整串 cookie 贴进来：",
@@ -2260,6 +2284,47 @@ class App:
         def row(left, right, color=MINT):
             l = clip(str(left), 12)
             return fg(l, color) + " · " + cut(right, max(4, maxw - dw(l) - 3))
+
+        if compact:
+            uid = cookie_uid(self.cfg)
+            name = clip(s.get("username") or "已登录", 12)
+            right = ("UID %d" % uid) + " · " + ("✓ 今日已签" if s.get("signed") else "○ 今日未签") if uid else (
+                "✓ 今日已签" if s.get("signed") else "○ 今日未签")
+            cl = [fg(name, MINT) + " · " + cut(right, max(4, maxw - dw(name) - 3))]
+            wallet = s.get("wallet")
+            deposit = b.get("deposit")
+            if deposit is not None:
+                cl.append(row("资产", f"钱包 {fmt_money(wallet)} · 银行 {fmt_money(deposit)}", GOLD))
+                total = fmt_money(float(wallet) + float(deposit)) if isinstance(wallet, (int, float)) else "—"
+                rate = b.get("rate") or 0
+                if rate:
+                    cl.append(row("利息", f"总资产 {total} · +{float(deposit) * float(rate) / 100:.2f}/天", GOLD))
+                else:
+                    cl.append(row("总资产", f"{total} 金粒", GOLD))
+            else:
+                cl.append(row("钱包", f"{fmt_money(wallet)} 金粒", GOLD))
+            bits = []
+            if p.get("online"):
+                bits.append("在线 " + re.sub(r"\s+", "", str(p["online"])))
+            if s.get("sign_count") is not None:
+                bits.append("已签 " + str(s["sign_count"]) + " 次")
+            if bits:
+                cl.append(row("资料", " · ".join(bits), MINT))
+            ds = daemon_status()
+            on_cfg = self.cfg.get("online") or {}
+            if not on_cfg.get("enabled", True):
+                on_txt = "挂机未开"
+            elif online_window(self.cfg)["online"]:
+                on_txt = "挂机中"
+            else:
+                on_txt = "挂机休息"
+            cl.append(row("状态", on_txt + " · " + ("守护运行中" if ds["running"] else "守护未启动"),
+                          GREEN if ds["running"] else MINT))
+            live = int((self.cfg.get("ui") or {}).get("live_refresh_seconds", 60) or 0)
+            stamp = time.strftime("%H:%M:%S", time.localtime(self.last_live or time.time()))
+            tail = f" · 巡检 {_fmt_clock(ds['next_scan'])}" if ds.get("next_scan") else ""
+            cl.append(dim(cut(f"更新 {stamp}{tail} · " + (f"{live}s 自动" if live else "r 刷新"))))
+            return hbox("今日状态", cl, W)
 
         uid = cookie_uid(self.cfg)
         name = s.get("username") or "已登录"
@@ -2319,41 +2384,65 @@ class App:
         return hbox("账户", main, W) + "\n\n" + hbox("自动运行", auto, W)
 
     def draw(self, idx):
-        """画主菜单一帧（清屏 → 标题 → 状态卡 → 菜单 → 上次战报 → 按键提示）。"""
-        screen_clear()
+        """画主菜单一帧：整帧一次写出；完整版装不下终端时自动换紧凑卡片。"""
+        cols = term_cols()
         W = ui_width()
-        say()
-        say("  " + gradient("✦ MineBBS 金粒管家", GOLD, MINT) + dim(f"  v{VERSION}"))
-        say("  " + dim("签到 · 红包 · 银行 · 水楼 —— 金粒自己会长大"))
-        say()
-        box = self._status_box(W)
-        if box:
-            say(box)
-        say()
-        gap_base = max(dw(m[0]) for m in MENU) + 2
-        for i, (label, desc) in enumerate(MENU):
-            gap = " " * max(2, gap_base - dw(label))
-            content = f" {i + 1:02d}  {label}{gap}{desc}"
-            if i == idx:
-                say("  " + style(pad(content, W - 4), FG_SEL, BG_SEL, b=True))
-            else:
-                say("  " + dim(f" {i + 1:02d}  ") + label + gap + dim(desc))
-        say()
-        h = load_history(1)
-        if h:
-            last = h[-1]
-            bits = []
-            if last.get("signed"):
-                reward = float((self.cfg.get("signin") or {}).get("reward", 50) or 0)
-                bits.append(f"签到+{reward:g}")
-            if last.get("red_earned"):
-                bits.append(f"红包+{last['red_earned']:.2f}")
-            if last.get("deposited"):
-                bits.append(f"存{last['deposited']:.0f}")
-            if bits:
-                say("  " + dim("上次 " + str(last.get("date", "")) + "  " + " · ".join(bits)))
-        say("  " + dim("↑↓ / 1-9 · Enter 确认 · r 刷新 · q 退出"))
-        sys.stdout.flush()
+        rows = term_rows()
+
+        def build(compact):
+            tight = compact and rows < 23
+            out = []
+            if not compact:
+                out.append("")
+            out.append("  " + gradient("✦ MineBBS 金粒管家", GOLD, MINT) + dim(f"  v{VERSION}"))
+            if not compact:
+                out.append("  " + dim("签到 · 红包 · 银行 · 水楼 —— 金粒自己会长大"))
+            if not tight:
+                out.append("")
+            box = self._status_box(W, compact=compact)
+            if box:
+                out.append(box)
+            if not tight:
+                out.append("")
+            gap_base = max(dw(m[0]) for m in MENU) + 2
+            for i, (label, desc) in enumerate(MENU):
+                gap = " " * max(2, gap_base - dw(label))
+                content = f" {i + 1:02d}  {label}{gap}{desc}"
+                if i == idx:
+                    out.append("  " + style(pad(content, W - 4), FG_SEL, BG_SEL, b=True))
+                else:
+                    out.append("  " + dim(f" {i + 1:02d}  ") + label + gap + dim(desc))
+            if not compact:
+                out.append("")
+                h = load_history(1)
+                if h:
+                    last = h[-1]
+                    bits = []
+                    if last.get("signed"):
+                        reward = float((self.cfg.get("signin") or {}).get("reward", 50) or 0)
+                        bits.append(f"签到+{reward:g}")
+                    if last.get("red_earned"):
+                        bits.append(f"红包+{last['red_earned']:.2f}")
+                    if last.get("deposited"):
+                        bits.append(f"存{last['deposited']:.0f}")
+                    if bits:
+                        out.append("  " + dim("上次 " + str(last.get("date", "")) + "  " + " · ".join(bits)))
+            hint = "↑↓ / 1-9 · Enter 确认 · r 刷新 · q 退出"
+            if dw(hint) > cols - 2:
+                hint = "↑↓/1-9 · Enter · r 刷新 · q 退出"
+            if dw(hint) > cols - 2:
+                hint = "↑↓ 选 · Enter · q 退出"
+            out.append("  " + dim(clip(hint, max(8, cols - 2))))
+            return out
+
+        def height(lines):
+            return sum(len(str(x).splitlines()) for x in lines)
+
+        compact = rows < 38
+        out = build(compact)
+        if not compact and height(out) > rows:
+            out = build(True)
+        draw_frame(out)
 
     # ---- 动作：一键执行 --------------------------------------------------
     def action_run_all(self):
@@ -2389,7 +2478,8 @@ class App:
 
             if self.cfg.get("red_packet", {}).get("enabled", True):
                 human_pause(0.8, 1.8)
-                rr = spin("③ 巡检红包帖 …", lambda: scan_red_packets(self.client, self.cfg, self.state))
+                rr = spin(lambda: "③ 巡检红包帖 … " + scan_spin_label(self.cfg),
+                          lambda: scan_red_packets(self.client, self.cfg, self.state))
                 rep["red_earned"] = rr.get("earned", 0.0)
                 rep["red_claimed"] = rr.get("claimed", [])
                 rep["red_timed_out"] = bool(rr.get("timed_out"))
@@ -2502,7 +2592,8 @@ class App:
             self._pause()
             return
         try:
-            rr = spin("正在翻帖子 …", lambda: scan_red_packets(self.client, self.cfg, self.state))
+            rr = spin(lambda: "正在翻帖子 … " + scan_spin_label(self.cfg),
+                      lambda: scan_red_packets(self.client, self.cfg, self.state))
         except WafBlocked:
             self.err = "waf"
             step_fail("被 WAF 拦了", "更新 Cookie")
@@ -2635,11 +2726,10 @@ class App:
             self._pause()
             return
 
+        last_fetch = time.time()
+
         def draw_board():
-            screen_clear()
-            say()
-            say("  " + gradient("✦ 账户概览", GOLD, MINT) + dim("   动态看板 · q 返回 · r 刷新"))
-            say()
+            out = ["", "  " + gradient("✦ 账户概览", GOLD, MINT) + dim("   动态看板 · q 返回 · r 刷新"), ""]
             W = ui_width()
             maxw = max(10, W - 4)
             s = self.snap or {}
@@ -2704,8 +2794,8 @@ class App:
                 coll.append("勋章 " + p["medals"])
             if coll:
                 lines.append(row("收藏", " · ".join(coll), MINT))
-            say(hbox("账户", lines, W))
-            say()
+            out.append(hbox("账户", lines, W))
+            out.append("")
 
             ds = daemon_status()
             st = load_state()
@@ -2731,24 +2821,24 @@ class App:
             if ds.get("last_error"):
                 dlines.append(row("上次出错", str(ds["last_error"])[:30], RED))
             dlines.append(row("今日红包", (f"+{red_today:.2f} 金粒" if red_today else "0"), GREEN if red_today else DIMC))
-            dlines.append(row("最近更新", time.strftime("%H:%M:%S") + (f" · 每 {live_n}s 自动刷新" if live_n else " · r 刷新"), DIMC))
-            say(hbox("动态", dlines, W))
+            stamp = time.strftime("%H:%M:%S", time.localtime(last_fetch))
+            dlines.append(row("最近更新", stamp + (f" · 每 {live_n}s 自动刷新" if live_n else " · r 刷新"), DIMC))
+            out.append(hbox("动态", dlines, W))
             tx = meta.get("tx") or []
             if tx:
-                say()
+                out.append("")
                 tlines = []
                 for t in tx[:5]:
                     sign = fg(f"{t['amount']:+.2f}", GREEN if t["amount"] > 0 else RED)
                     tlines.append(f"{pad(clip(t['event'], 10), 10)} {pad(sign, 10)} {dim(short_time(t['time']))}")
-                say(hbox("最近金粒流水", tlines, W))
+                out.append(hbox("最近金粒流水", tlines, W))
             if meta.get("err"):
-                say()
-                say("  " + fg(clip("刷新失败：" + meta["err"], W - 2), RED))
-            say()
-            say("  " + dim("q / 回车返回 · r 立即刷新"))
-            sys.stdout.flush()
+                out.append("")
+                out.append("  " + fg(clip("刷新失败：" + meta["err"], W - 2), RED))
+            out.append("")
+            out.append("  " + dim("q / 回车返回 · r 立即刷新"))
+            draw_frame(out)
 
-        last_fetch = time.time()
         while True:
             try:
                 draw_board()
@@ -2756,27 +2846,44 @@ class App:
                 step_fail("画看板出错", str(e)[:40])
                 self._pause()
                 return
+            key = None
+            need_refresh = False
             try:
-                key = read_key(timeout=float(ui_cfg.get("refresh_seconds", 5) or 5))
+                while True:
+                    wait = None
+                    if live_n > 0:
+                        remain = live_n - (time.time() - last_fetch)
+                        if remain <= 0:
+                            need_refresh = True
+                            break
+                        wait = remain
+                    key = read_key(timeout=wait)
+                    if key is not None:
+                        break
             except KeyboardInterrupt:
                 return
             if key in ("q", "enter", "esc"):
                 return
-            if key == "r" or (live_n > 0 and time.time() - last_fetch >= live_n):
-                try:
-                    pull()
-                    meta["err"] = ""
-                    self.err = None
-                except WafBlocked:
-                    meta["err"] = "WAF 拦截，去更新 Cookie"
-                    self.err = "waf"
-                except NotLoggedIn:
-                    meta["err"] = "登录态失效，去更新 Cookie"
-                    self.err = "login"
-                except Exception as e:  # noqa
-                    meta["err"] = str(e)[:40]
-                last_fetch = time.time()
-                self.last_live = last_fetch
+            if key == "r":
+                need_refresh = True
+            elif key is not None:
+                continue
+            if not need_refresh:
+                continue
+            try:
+                pull()
+                meta["err"] = ""
+                self.err = None
+            except WafBlocked:
+                meta["err"] = "WAF 拦截，去更新 Cookie"
+                self.err = "waf"
+            except NotLoggedIn:
+                meta["err"] = "登录态失效，去更新 Cookie"
+                self.err = "login"
+            except Exception as e:  # noqa
+                meta["err"] = str(e)[:40]
+            last_fetch = time.time()
+            self.last_live = last_fetch
 
     # ---- 动作：全自动守护 ------------------------------------------------
     def action_daemon(self):
@@ -3167,25 +3274,44 @@ class App:
 
     # ---- 主循环 ----------------------------------------------------------
     def loop(self):
-        """主循环：画一帧 → 等按键；空闲到点后静默拉一次最新数据再重画。"""
+        """主循环：整帧绘制；没按键时不重画，只在到点静默刷新后重画一次。"""
         self.bootstrap()
         if self.err == "no_cookie":
             if first_run_wizard(self):
                 self.bootstrap()
         idx = 0
+
+        def timing():
+            ui_cfg = self.cfg.get("ui") or {}
+            return (max(0.2, float(ui_cfg.get("refresh_seconds", 5) or 5)),
+                    max(0.0, float(ui_cfg.get("live_refresh_seconds", 60) or 0)))
+
+        refresh, live = timing()
         while True:
             self.draw(idx)
+            key = None
             try:
-                ui_cfg = self.cfg.get("ui") or {}
-                refresh = float(ui_cfg.get("refresh_seconds", 5) or 5)
-                key = read_key(timeout=refresh)
+                while True:
+                    wait = refresh
+                    if live > 0 and self.cfg.get("cookies"):
+                        remain = live - (time.time() - (self.last_live or 0))
+                        if remain <= 0:
+                            self.refresh_quietly()
+                            break
+                        wait = min(refresh, remain)
+                    key = read_key(timeout=wait)
+                    if key is not None:
+                        break
             except KeyboardInterrupt:
                 break
             if key is None:
-                live = float((self.cfg.get("ui") or {}).get("live_refresh_seconds", 60) or 0)
-                if live > 0 and self.cfg.get("cookies") and time.time() - (self.last_live or 0) >= live:
-                    self.refresh_quietly()
                 continue
+            if key in ("q", "esc"):
+                break
+            if key == "k":
+                key = "up"
+            elif key == "j":
+                key = "down"
             if key.isdigit() and 1 <= int(key) <= len(MENU):
                 idx = int(key) - 1
                 key = "enter"
@@ -3193,10 +3319,9 @@ class App:
                 idx = (idx - 1) % len(MENU)
             elif key == "down":
                 idx = (idx + 1) % len(MENU)
-            elif key in ("q", "esc"):
-                break
             elif key == "r":
                 self.bootstrap()
+                self.last_live = time.time()
             elif key == "enter":
                 if idx == 0:
                     self.action_run_all()
@@ -3217,6 +3342,7 @@ class App:
                     self.action_settings()
                 elif idx == 8:
                     break
+                refresh, live = timing()
         screen_clear()
         say()
         say("  " + fg("👋", GOLD) + " 下次见 —— 金粒会自己长大的。")

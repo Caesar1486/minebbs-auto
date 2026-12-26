@@ -4,6 +4,7 @@
 import argparse
 import copy
 import http.server
+import io
 import json
 import os
 import re
@@ -11,6 +12,7 @@ import sys
 import threading
 import time
 import unittest
+from unittest import mock
 from datetime import datetime, timedelta
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -880,6 +882,167 @@ class TestDynamicPanelAndScanLimit(unittest.TestCase):
         for ln in lines:
             if ln.strip():
                 self.assertEqual(ma.dw(ln), 44, ln)
+
+    # ---- v2.5.1：小终端自适应 / 整帧输出 / 主循环按键回归 ---------------
+
+    def _view_app(self, rows=27, cols=44):
+        app = object.__new__(ma.App)
+        app.cfg = copy.deepcopy(ma.DEFAULT_CONFIG)
+        app.cfg["cookies"] = {"xf_user": "136214%2Cabc"}
+        app.snap = {
+            "username": "忧渊(老婆控)", "signed": True, "signed_count": 349,
+            "sign_count": 7, "month_reward": 350.0, "wallet": 196.92,
+        }
+        app.bank = {"deposit": 4967.0, "rate": 0.05, "last_interest": "2026/12/26， 11:44"}
+        app.profile = {"online": "2 日 6 时 34 分 32 秒", "joined": "2021/08/16， 14:20",
+                       "messages": "65", "resources": "12", "likes": "7"}
+        app.state = {}
+        app.err = None
+        app.last_live = time.time()
+        return app
+
+    def test_scan_spin_label(self):
+        cfg = copy.deepcopy(ma.DEFAULT_CONFIG)
+        self.assertIn("60", ma.scan_spin_label(cfg))
+        cfg["red_packet"]["scan_timeout_seconds"] = 0
+        self.assertIn("不限时", ma.scan_spin_label(cfg))
+
+    def test_compact_status_box_fits(self):
+        app = self._view_app()
+        box = app._status_box(42, compact=True)
+        clean = re.sub(r"\x1b\[[0-9;]*m", "", box)
+        lines = clean.splitlines()
+        self.assertLessEqual(len(lines), 8)
+        self.assertIn("钱包 196.92", clean)
+        self.assertIn("银行 4,967.00", clean)
+        self.assertIn("今日已签", clean)
+        for ln in lines:
+            if ln.strip():
+                self.assertLessEqual(ma.dw(ln), 44, ln)
+
+    def test_draw_adapts_to_terminal_rows(self):
+        app = self._view_app()
+        with mock.patch.object(ma, "load_history", return_value=[]), \
+                mock.patch.object(ma, "daemon_status", return_value={"running": False}):
+            for rows, cols, want_compact in ((27, 44, True), (24, 40, True), (42, 46, False)):
+                buf = io.StringIO()
+                with mock.patch.object(ma, "term_rows", lambda r=rows: r), \
+                        mock.patch.object(ma, "term_cols", lambda c=cols: c), \
+                        mock.patch("sys.stdout", buf):
+                    app.draw(0)
+                text = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", buf.getvalue())
+                lines = text.splitlines()
+                self.assertTrue(buf.getvalue().startswith("\033[3J\033[2J\033[H"))
+                self.assertLessEqual(len(lines), rows, (rows, len(lines)))
+                if want_compact:
+                    self.assertIn("今日状态", text)
+                    self.assertNotIn("自动运行", text)
+                else:
+                    self.assertIn("自动运行", text)
+                for ln in lines:
+                    if ln.strip():
+                        self.assertLessEqual(ma.dw(ln), cols, ln)
+
+    def test_full_frame_falls_back_when_too_tall(self):
+        app = self._view_app()
+        orig = app._status_box
+
+        def big_box(W, compact=False):
+            if compact:
+                return orig(W, compact=True)
+            return orig(W) + "\n" + "\n".join(["  │ 占位 │"] * 15)
+
+        app._status_box = big_box
+        hist = [{"date": "2026-12-26", "signed": True, "red_earned": 3.2, "deposited": 146.0}]
+        buf = io.StringIO()
+        with mock.patch.object(ma, "term_rows", lambda: 38), \
+                mock.patch.object(ma, "term_cols", lambda: 46), \
+                mock.patch.object(ma, "load_history", return_value=hist), \
+                mock.patch.object(ma, "daemon_status", return_value={"running": True}), \
+                mock.patch("sys.stdout", buf):
+            app.draw(0)
+        text = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", buf.getvalue())
+        lines = text.splitlines()
+        self.assertLessEqual(len(lines), 38)
+        self.assertIn("今日状态", text)
+        self.assertNotIn("自动运行", text)
+
+    def test_tight_compact_fits_20_rows(self):
+        app = self._view_app()
+        buf = io.StringIO()
+        with mock.patch.object(ma, "term_rows", lambda: 20), \
+                mock.patch.object(ma, "term_cols", lambda: 40), \
+                mock.patch.object(ma, "daemon_status", return_value={"running": False}), \
+                mock.patch("sys.stdout", buf):
+            app.draw(0)
+        text = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", buf.getvalue())
+        lines = text.splitlines()
+        self.assertLessEqual(len(lines), 20)
+        self.assertIn("09  退出", text)
+        self.assertIn("q 退出", text)
+
+    def test_draw_compact_handles_errors_and_long_values(self):
+        cases = [("waf", "安全盾"), ("login", "登录态失效"), ("no_cookie", "还没配置 Cookie")]
+        for err, needle in cases:
+            app = self._view_app()
+            app.err = err
+            buf = io.StringIO()
+            with mock.patch.object(ma, "term_rows", lambda: 20), \
+                    mock.patch.object(ma, "term_cols", lambda: 40), \
+                    mock.patch("sys.stdout", buf):
+                app.draw(0)
+            text = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", buf.getvalue())
+            self.assertLessEqual(len(text.splitlines()), 20)
+            self.assertTrue(needle in text, err)
+        app = self._view_app()
+        app.snap.update({"username": "超长用户名" * 20, "wallet": 123456789012345.67})
+        app.bank["deposit"] = 987654321098765.43
+        app.profile["online"] = "99 日 23 时 59 分 59 秒（很长很长）" * 4
+        buf = io.StringIO()
+        with mock.patch.object(ma, "term_rows", lambda: 24), \
+                mock.patch.object(ma, "term_cols", lambda: 40), \
+                mock.patch.object(ma, "daemon_status", return_value={"running": True}), \
+                mock.patch("sys.stdout", buf):
+            app.draw(0)
+        clean = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", buf.getvalue())
+        self.assertLessEqual(len(clean.splitlines()), 24)
+        for ln in clean.splitlines():
+            if ln.strip():
+                self.assertLessEqual(ma.dw(ln), 40, ln)
+
+    def test_loop_keys_and_refresh(self):
+        app = self._view_app()
+        keys = ["down", "down", "up", "k", "j", "x", "r", "9"]
+        drawn = []
+        calls = {"boot": 0}
+
+        def boot():
+            calls["boot"] += 1
+            app.err = None
+
+        app.bootstrap = boot
+        app.draw = lambda idx: drawn.append(idx)
+        seq = list(keys)
+
+        def fake_key(timeout=None):
+            return seq.pop(0) if seq else "q"
+
+        buf = io.StringIO()
+        with mock.patch.object(ma, "read_key", fake_key), \
+                mock.patch.object(ma, "screen_clear", lambda: None), \
+                mock.patch("sys.stdout", buf):
+            app.loop()
+        self.assertEqual(calls["boot"], 2)
+        self.assertEqual(drawn[0], 0)
+        self.assertEqual(drawn[-1], 1)  # 数字 9 直达退出，不再等回车
+        self.assertIn("下次见", buf.getvalue())
+        self.assertEqual(seq, [])
+
+    def test_draw_frame_clears_scrollback(self):
+        buf = io.StringIO()
+        with mock.patch("sys.stdout", buf):
+            ma.draw_frame(["\033[32mhi\033[0m", "x"])
+        self.assertEqual(buf.getvalue(), "\033[3J\033[2J\033[H\033[32mhi\033[0m\nx\n")
 
 
 if __name__ == "__main__":

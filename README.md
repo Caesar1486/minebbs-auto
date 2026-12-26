@@ -34,7 +34,7 @@ New to Cookies? A Cookie is the login pass your browser keeps after you sign in 
 - **守护进程**：每日任务在 `07:30–11:30` 窗口内按正态分布取时刻，红包巡检 45–110 分钟随机一次并避开 `00:30–07:00`，在线心跳全天照跑，日志超过 2MB 自动轮转。
 - **首次启动向导**：没有 Cookie 时自动进入，说明怎么拿、贴进去后立刻验证，再逐项问偏好并落盘。
 - **环境自检**：`doctor` 检查 Python 版本、终端、平台、HTTP 后端、目录和 Cookie 状态。
-- **交互面板**：主菜单状态卡显示钱包、银行、总资产、日息、签到、在线时长、社区数据与守护状态，空闲每 60 秒静默刷新一次（`ui.live_refresh_seconds`）；账户概览是自动刷新的动态看板，展示个人主页里能读到的在线时长、注册时间、发帖、资源、获赞、积分、紫水晶、钻石、勋章和最近金粒流水，`q` 返回、`r` 立即刷新；主菜单支持 `1-9` 数字键直达。粘贴 Cookie 时整串回显，方便确认没贴漏，44 列终端下盒子不折行。
+- **交互面板**：主菜单状态卡显示钱包、银行、总资产、日息、签到、在线时长、社区数据与守护状态，空闲每 60 秒静默拉一次最新数据后整帧重画（`ui.live_refresh_seconds`），平时不按固定间隔刷屏；终端行数不够（< 38 行）或完整帧装上不下的自动切换成单张「今日状态」紧凑卡，20 行左右也能完整显示菜单，整帧一次写出并清掉回滚缓冲，不会留下半帧残影；账户概览是自动刷新的动态看板，展示个人主页里能读到的在线时长、注册时间、发帖、资源、获赞、积分、紫水晶、钻石、勋章和最近金粒流水，`q` 返回、`r` 立即刷新；主菜单支持 `1-9` 数字键直达，`↑` `↓` 或 `j` `k` 移动。粘贴 Cookie 时整串回显，方便确认没贴漏，44 列终端下盒子不折行。
 - **配置文件**：70 多项行为参数集中在 `config.json`，`python3 minebbs_auto.py config` 打印带批注的当前配置，`config.schema.json` 给编辑器提供悬浮提示与校验。
 - **维护命令**：`history` 看最近执行记录，`cookie --check` 检查 Cookie 是否有效，`autostart` 配置开机自启（Termux:Boot / systemd / launchd），`update` 从 GitHub 最新 Release 更新自身。
 
@@ -223,7 +223,7 @@ python3 minebbs_auto.py autostart disable   # 关闭并删除配置
 | `daemon` | `window_start` `window_end` `daily_center` `daily_sigma_ratio` `scan_min_minutes` `scan_max_minutes` `first_scan_min_sec` `first_scan_max_sec` `quiet_start` `quiet_end` `quiet_jitter_min` `quiet_jitter_max` `tick_seconds` `auth_retry_minutes` `retry_daily_minutes` `retry_scan_minutes` `start_timeout_seconds` `stop_timeout_seconds` | 每日时间窗与分布、巡检节奏、静默时段、循环与各类退避时间 |
 | `http` | `timeout` `pace_min` `pace_max` | 单次请求超时与请求后停顿范围 |
 | `human` | `pause_scale` `typing_min` `typing_max` `typing_cap` | 操作停顿倍率与打字节奏 |
-| `ui` | `refresh_seconds` `log_tail` `log_lines` | 主菜单刷新间隔、守护页与完整日志显示行数 |
+| `ui` | `refresh_seconds` `live_refresh_seconds` `log_tail` `log_lines` | 按键轮询间隔、自动刷新间隔、守护页与完整日志显示行数 |
 | `logging` | `max_bytes` `history_max_lines` | `daemon.log` 轮转阈值、`history.jsonl` 最多保留行数 |
 
 改完存盘即生效。终端里跑 `python3 minebbs_auto.py config` 可以看合并后的当前配置和每项批注；`config --json` 输出脱敏 JSON。旧版（v2.0.0 及以前）写在顶层的 `auto_deposit` / `deposit_reserve` 读取时会自动迁移进 `bank` 分组。

@@ -19,7 +19,7 @@
 
 - 新增 `tests/test_v2612.py`（6 项）：版本号、`raw_terminal` 嵌套与异常恢复、`read_line` 暂停和恢复 raw、排行榜缓存不发请求、前 5 名命中不发请求、按需翻页只请求成员列表。
 - 新增 `tests/ui_v2612_test.py`（5 组）：社区 20 个资源 `↑↓` 滚动到末尾、换榜零请求、`m` 查排名、总览缓存复用与 `r` 强制刷新、加载忙时方向键无回显且按顺序消费、0.30 秒分段慢速方向键识别。
-- 全量单测 234 项（`requests` 与 `MINEBBS_HTTP=urllib` 双后端）、9 套离线 PTY UI 测试、`pyflakes`、`py_compile`、`vermin -t=3.6-`、`sh -n install.sh` 通过。
+- 全量单测 234 项（`requests` 与 `MINEBBS_HTTP=urllib` 双后端）、9 套离线 PTY UI 测试、`pyflakes`、`compileall`、`vermin -t=3.6-`、`sh -n install.sh` 通过。
 
 ### 说明
 

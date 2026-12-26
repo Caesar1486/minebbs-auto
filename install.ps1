@@ -18,7 +18,7 @@ $RawBase = "https://raw.githubusercontent.com/$Repo/main"
 $RelBase = "https://github.com/$Repo/releases/latest/download"
 # jsDelivr 多节点兜底。具体版本标签在检查完 Python 后解析：优先取 jsDelivr
 # 元数据里的最新版本（精确标签 @vX.Y.Z），取不到才用兜底版本。
-$MirrorTagFallback = "v2.6.1"
+$MirrorTagFallback = "v2.6.2"
 $MirrorHosts = @("cdn.jsdelivr.net", "gcore.jsdelivr.net", "fastly.jsdelivr.net", "testingcf.jsdelivr.net")
 $MirrorBases = @()
 $Files = @("minebbs_auto.py", "config.example.json", "config.schema.json")
@@ -94,19 +94,28 @@ Write-Info "镜像版本：$MirrorTag"
 Write-Step "下载程序到 $Dir"
 New-Item -ItemType Directory -Force -Path $Dir | Out-Null
 try { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 } catch { }
+$GithubBroken = $false
 foreach ($f in $Files) {
     $dest = Join-Path $Dir $f
     $tmp = "$dest.download"
     $got = $false
-    foreach ($base in (@($RelBase, $RawBase) + $MirrorBases)) {
+    $bases = @()
+    if (-not $GithubBroken) { $bases += @($RelBase, $RawBase) }
+    $bases += $MirrorBases
+    foreach ($base in $bases) {
+        Write-Host "  正在下载 $f …"
         try {
-            Invoke-WebRequest -Uri "$base/$f" -OutFile $tmp -UseBasicParsing -TimeoutSec 30
+            Invoke-WebRequest -Uri "$base/$f" -OutFile $tmp -UseBasicParsing -TimeoutSec 20
             if ((Test-Path $tmp) -and ((Get-Item $tmp).Length -gt 0)) {
                 Move-Item -Force $tmp $dest
                 $got = $true
                 break
             }
-        } catch { }
+        } catch {
+            if (-not $GithubBroken -and (($base -eq $RelBase) -or ($base -eq $RawBase))) {
+                if ($base -eq $RawBase) { $GithubBroken = $true }
+            }
+        }
     }
     if (-not $got) {
         Remove-Item -Force -ErrorAction SilentlyContinue $tmp

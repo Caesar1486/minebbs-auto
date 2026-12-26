@@ -51,7 +51,7 @@ A Cookie is the login token your browser stores after signing in to minebbs.com.
 - **取款与转账**：`withdraw` 从银行取回指定金额，支持 `--all` 与 `--dry-run`；`transfer` 向指定用户转账（需确认）。开启 `transfer.auto_enabled` 后，按收款人列表、单次金额、每日次数与保留线自动转账。
 - **自动任务入口**：`run`、守护进程与面板一键执行在开头按配置处理 VIP 自动续费、自动转账、自动顶贴与高亮，每步输出回执。写操作默认关闭，在设置页开启时需二次确认并显示预算、收款人与主题配置提示。
 - **配置文件**：111 项行为参数集中在 `config.json`。`config` 打印带批注的当前配置，`config --set key=value` 修改单项并保存，`config.schema.json` 为编辑器提供补全与校验。
-- **维护命令**：`history` 查看执行记录，`cookie --check` 检查 Cookie 状态，`autostart` 配置开机自启（Termux:Boot / systemd / launchd），`update` 获取新版本：优先读取 GitHub Release；GitHub 不可达时从 jsDelivr 元数据解析最新版本，依次尝试四个精确版本节点，并采用版本号最高且不低于当前的载荷。
+- **维护命令**：`history` 查看执行记录，`cookie --check` 检查 Cookie 状态，`autostart` 配置开机自启（Termux:Boot / systemd / launchd / Windows 任务计划程序），`update` 获取新版本：优先读取 GitHub Release；GitHub 不可达时从 jsDelivr 元数据解析最新版本，依次尝试四个精确版本节点，并采用版本号最高且不低于当前的载荷。
 
 ## 文档
 
@@ -66,11 +66,11 @@ A Cookie is the login token your browser stores after signing in to minebbs.com.
 
 | 环境 | 能做什么 | 从哪获取 |
 |---|---|---|
-| **Android · Termux**（手机推荐） | 全部功能：交互面板、签到、红包、水楼、在线挂机、后台守护、Termux:Boot 开机自启 | F-Droid 装 [Termux](https://f-droid.org/packages/com.termux/)（应用商店版本太旧）；开机自启再装 [Termux:Boot](https://f-droid.org/packages/com.termux.boot/) |
-| **Linux / macOS**（含 WSL） | 全部功能 | 系统自带终端；缺 Python 时安装脚本调包管理器装 |
-| **Windows 10+** | 全部功能，守护用 `pythonw.exe` 脱离窗口 | 系统自带 PowerShell / CMD；缺 Python 时安装脚本用 winget 或 choco 装，或到 [python.org](https://www.python.org/downloads/windows/) 下载 |
-| **FreeBSD / OpenBSD** | 全部功能（命令行与守护） | 系统自带 sh；安装脚本用 `pkg` / `pkg_add` 装 Python |
-| **Android · Pydroid 3**（Python 编译器 App） | **只支持一次性命令**：`doctor`、`run`、`scan`、`water`、`online --beat`、`status`；**不能跑交互面板、后台守护、在线挂机** | 在 Google Play 搜 Pydroid 3；程序文件用下面「手动下载」里的直链 |
+| **Android · Termux**（手机推荐） | 全部功能：交互面板、签到、红包、水楼、在线挂机、后台守护、Termux:Boot 开机自启、剪贴板读取（需 `termux-api`） | F-Droid 装 [Termux](https://f-droid.org/packages/com.termux/)（应用商店版本太旧）；开机自启再装 [Termux:Boot](https://f-droid.org/packages/com.termux.boot/) |
+| **Linux / macOS**（含 WSL） | 全部功能；Linux 用 systemd 用户服务、macOS 用 launchd 开机自启；剪贴板读取分别用 `wl-paste` / `xclip` / `xsel` 与 `pbpaste` | 系统自带终端；缺 Python 时安装脚本调包管理器装 |
+| **Windows 10+** | 全部功能；守护用 `pythonw.exe` 脱离窗口，`autostart` 通过任务计划程序创建登录任务，剪贴板读取用 PowerShell `Get-Clipboard` | 系统自带 PowerShell / CMD；缺 Python 时安装脚本用 winget 或 choco 装，或到 [python.org](https://www.python.org/downloads/windows/) 下载 |
+| **FreeBSD / OpenBSD** | 全部功能（命令行、交互面板与守护）；开机自启用启动脚本或 cron `@reboot` 手动配置；剪贴板读取需安装 `xclip` 或 `xsel` | 系统自带 sh；安装脚本用 `pkg` / `pkg_add` 装 Python |
+| **Android · Pydroid 3**（Python 编译器 App） | **只支持一次性命令**：`doctor`、`run`、`scan`、`deposit`、`water`、`online --beat`、`status`、`history`、`cookie`、`withdraw`、`ledger`、`rank`、`vip`、`shop`、`transfer`、`community`、`report`、`config`；**不能跑交互面板、后台守护、在线挂机和开机自启** | 在 Google Play 搜 Pydroid 3；程序文件用下面「手动下载」里的直链 |
 
 交互面板依赖真实终端（termios / msvcrt 读键与 ANSI 画面），Pydroid 3 的图形控制台不是 TTY，会提示「交互面板要在真正的终端里跑」；后台守护需要脱离终端常驻，而 Pydroid 3 作为普通 App 在切后台后会被系统冻结或结束。临时查看账户或手动跑一轮可使用 Pydroid 3；每日签到与 24 小时在线建议使用 Termux。
 
@@ -89,7 +89,7 @@ curl -fsSL https://raw.githubusercontent.com/Caesar1486/minebbs-auto/main/instal
 如果 `raw.githubusercontent.com` 解析不了（部分移动网络会出现），可改用 jsDelivr 镜像。下面的地址带当前版本标签，各节点内容一致；安装脚本内部会解析最新版本并依次尝试四个精确版本节点：
 
 ```bash
-curl -fsSL https://cdn.jsdelivr.net/gh/Caesar1486/minebbs-auto@v2.6.1/install.sh | sh
+curl -fsSL https://cdn.jsdelivr.net/gh/Caesar1486/minebbs-auto@v2.6.2/install.sh | sh
 ```
 
 **Windows**（PowerShell）：
@@ -137,7 +137,7 @@ python3 minebbs_auto.py
 cp config.example.json config.json
 ```
 
-**Pydroid 3（Android 的 Python 编译器）**：在手机浏览器打开上面 `minebbs_auto.py` 的直链下载，用 Pydroid 3 打开运行。它只能跑一次性命令（`doctor`、`run`、`status` 等，在它的终端里带参数运行；直接点 Run 会走不带参数的默认入口并提示改用一次性命令），**交互面板、后台守护、在线挂机在 Pydroid 3 里用不了**。Cookie 可以把别处配好的 `config.json` 放到同目录，或在它的终端里跑 `python minebbs_auto.py cookie "整串 Cookie"`。
+**Pydroid 3（Android 的 Python 编译器）**：在手机浏览器打开上面 `minebbs_auto.py` 的直链下载，用 Pydroid 3 打开运行。它只能跑一次性命令（`doctor`、`run`、`status`、`ledger`、`rank`、`vip`、`shop` 等，在它的终端里带参数运行；直接点 Run 会走不带参数的默认入口并提示改用一次性命令），**交互面板、后台守护、在线挂机在 Pydroid 3 里用不了**。Cookie 可以把别处配好的 `config.json` 放到同目录，或在它的终端里跑 `python minebbs_auto.py cookie "整串 Cookie"`。
 
 ## Cookie 是什么，从哪来
 
@@ -208,7 +208,7 @@ python3 minebbs_auto.py
 | `python3 minebbs_auto.py daemon start\|stop\|status\|run\|log` | 管理后台守护进程 |
 | `python3 minebbs_auto.py config [--json] [--set key=value ...]` | 打印当前生效配置和每项说明（`--json` 输出脱敏 JSON）；`--set` 直接改单项并保存，拒绝 `cookies*` 与未知键 |
 | `python3 minebbs_auto.py doctor [--no-install]` | 环境自检，默认缺依赖时自动安装 |
-| `python3 minebbs_auto.py autostart enable\|disable\|status` | 配置开机自启（Termux:Boot / systemd 用户服务 / launchd） |
+| `python3 minebbs_auto.py autostart enable\|disable\|status` | 配置开机自启（Termux:Boot / systemd 用户服务 / launchd / Windows 计划任务） |
 | `python3 minebbs_auto.py update [--check] [--force]` | 检查并更新 `minebbs_auto.py`：优先请求 GitHub Release，不通时从 jsDelivr 元数据解析最新版本并尝试四个精确版本节点，采用版本号最高且不低于当前的载荷；`--force` 同样拒绝降级 |
 
 ### 守护进程与开机自启
@@ -231,7 +231,7 @@ python3 minebbs_auto.py autostart disable   # 关闭并删除配置
 - **Termux（手机）**：写 `~/.termux/boot/minebbs-auto.sh`（带 `termux-wake-lock` + `daemon start`）。需要先从 F-Droid 装好 Termux:Boot 并打开过一次；荣耀 / 华为等系统再给 Termux 开「允许自启动」「后台活动」，电池优化改成「不允许优化」。
 - **Linux**：写 `~/.config/systemd/user/minebbs-auto.service`，并尝试 `systemctl --user enable --now minebbs-auto`；失败时会打印手动启用命令。
 - **macOS**：写 `~/Library/LaunchAgents/com.minebbs-auto.plist` 并用 `launchctl load -w` 加载。
-- **Windows**：按命令提示在任务计划程序里新建任务：程序填 `pythonw.exe`，参数填 `minebbs_auto.py daemon run`，起始位置填项目目录。
+- **Windows**：调用 `schtasks` 创建名为 `MineBBS-Auto` 的登录任务，执行 `pythonw.exe minebbs_auto.py daemon run`；`schtasks` 不可用或创建失败时返回手动配置步骤。
 
 ## 配置
 

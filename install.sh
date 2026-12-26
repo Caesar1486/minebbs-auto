@@ -25,7 +25,7 @@ RAW_BASE="https://raw.githubusercontent.com/$REPO/main"
 REL_BASE="https://github.com/$REPO/releases/latest/download"
 # jsDelivr 多节点兜底。具体版本标签在检查完 Python 后解析：优先取 jsDelivr
 # 元数据里的最新版本（精确标签 @vX.Y.Z，各节点内容一致），取不到才用兜底版本。
-MIRROR_TAG_FALLBACK="v2.6.1"
+MIRROR_TAG_FALLBACK="v2.6.2"
 MIRROR_HOSTS="cdn.jsdelivr.net gcore.jsdelivr.net fastly.jsdelivr.net testingcf.jsdelivr.net"
 MIRROR_BASES=""
 FILES="minebbs_auto.py config.example.json config.schema.json"
@@ -206,17 +206,25 @@ ok "Python $("$PY" -c 'import platform; print(platform.python_version())')（$PY
 # ---------------------------------------------------------------------------
 fetch() {  # fetch URL DEST
     if command -v curl >/dev/null 2>&1; then
-        curl -fsSL --connect-timeout 15 --retry 2 -o "$2" "$1" 2>/dev/null && return 0
+        curl -fsSL --connect-timeout 4 --max-time 30 --retry 1 --retry-delay 1 -o "$2" "$1" 2>/dev/null && return 0
+        return 1
     fi
     if command -v wget >/dev/null 2>&1; then
-        wget -q -T 15 -t 2 -O "$2" "$1" 2>/dev/null && return 0
+        wget -q -T 5 -t 2 -O "$2" "$1" 2>/dev/null && return 0
+        return 1
     fi
-    "$PY" - "$1" "$2" <<'PYEOF' 2>/dev/null
+    if [ -n "${PY:-}" ]; then
+        "$PY" - "$1" "$2" <<'PYEOF' 2>/dev/null && return 0
 import sys, urllib.request
-req = urllib.request.Request(sys.argv[1], headers={"User-Agent": "minebbs-auto-installer"})
-with urllib.request.urlopen(req, timeout=20) as r, open(sys.argv[2], "wb") as f:
-    f.write(r.read())
+try:
+    req = urllib.request.Request(sys.argv[1], headers={"User-Agent": "minebbs-auto-installer"})
+    with urllib.request.urlopen(req, timeout=20) as r, open(sys.argv[2], "wb") as f:
+        f.write(r.read(10 * 1024 * 1024))
+except Exception:
+    sys.exit(1)
 PYEOF
+    fi
+    return 1
 }
 
 file_size() {  # 文件大小（字节），文件还没建出来时输出 0 且不报错
@@ -277,19 +285,18 @@ size_pair_short() {  # 窄格式：67/146K
 url_size() {  # 取下载地址的文件大小（字节），取不到输出 0
     n=""
     if command -v curl >/dev/null 2>&1; then
-        n=$(curl -fsSIL --connect-timeout 15 --max-time 20 "$1" 2>/dev/null \
+        n=$(curl -fsSIL --connect-timeout 3 --max-time 5 "$1" 2>/dev/null \
             | grep -i '^content-length:' | tail -n 1 | cut -d: -f2 | tr -cd '0-9')
     elif command -v wget >/dev/null 2>&1; then
-        n=$(wget --spider -S -T 15 -t 1 "$1" 2>&1 \
+        n=$(wget --spider -S -T 4 -t 1 "$1" 2>&1 \
             | grep -i '^ *content-length:' | tail -n 1 | cut -d: -f2 | tr -cd '0-9')
-    fi
-    if [ -z "$n" ] && [ -n "${PY:-}" ]; then
+    elif [ -n "${PY:-}" ]; then
         n=$("$PY" - "$1" 2>/dev/null <<'PYEOF'
 import sys, urllib.request
 try:
     req = urllib.request.Request(sys.argv[1], method="HEAD",
                                  headers={"User-Agent": "minebbs-auto-installer"})
-    with urllib.request.urlopen(req, timeout=15) as r:
+    with urllib.request.urlopen(req, timeout=5) as r:
         print(r.headers.get("Content-Length", "0") or 0)
 except Exception:
     print(0)
@@ -376,6 +383,15 @@ draw_bar() {  # draw_bar 文件名 已下载字节 总字节 帧号；始终只�
     printf '\r%s\033[K' "$line"
 }
 
+draw_probe() {  # 探测文件大小时显示旋转提示，避免首次连接阶段看起来卡住
+    label="$1"; frame="${2:-0}"
+    spin=$(spin_char "$frame")
+    line="  $spin $label 正在连接…"
+    [ "$line" = "${LAST_LINE:-}" ] && return 0
+    LAST_LINE="$line"
+    printf '\r%s\033[K' "$line"
+}
+
 fetch_show() {  # 带进度下载：fetch_show URL DEST 文件名；成功返回 0
     url="$1"; dest="$2"; label="$3"
     if [ "$TTY_UI" != "1" ]; then
@@ -383,13 +399,26 @@ fetch_show() {  # 带进度下载：fetch_show URL DEST 文件名；成功返回
         fetch "$url" "$dest" && [ -s "$dest" ]
         return $?
     fi
-    total=$(url_size "$url")
+    rm -f "$dest"
+    size_file="$dest.size"
+    url_size "$url" >"$size_file" 2>/dev/null &
+    ppid=$!
+    frame=0
+    LAST_LINE=""
+    printf '\033[?25l'
+    while kill -0 "$ppid" 2>/dev/null; do
+        draw_probe "$label" "$frame"
+        frame=$((frame + 1))
+        sleep 0.1 2>/dev/null || sleep 1
+    done
+    wait "$ppid" 2>/dev/null || true
+    total=$(tr -cd '0-9' <"$size_file" 2>/dev/null)
+    rm -f "$size_file"
     [ -n "$total" ] || total=0
     fetch "$url" "$dest" </dev/null >/dev/null 2>&1 &
     dpid=$!
     frame=0
     LAST_LINE=""
-    printf '\033[?25l'
     draw_bar "$label" 0 "$total" 0
     while kill -0 "$dpid" 2>/dev/null; do
         now=$(file_size "$dest")
@@ -439,14 +468,23 @@ MIRROR_BASES="${MIRROR_BASES# }"
 step "下载程序到 $DIR"
 COLS=$(term_cols)
 mkdir -p "$DIR" || die "创建目录失败：$DIR"
+GITHUB_BROKEN=0
 for f in $FILES; do
     tmp="$DIR/.$f.download"
-    if fetch_show "$REL_BASE/$f" "$tmp" "$f"; then
-        mv -f "$tmp" "$DIR/$f"
-    elif fetch_show "$RAW_BASE/$f" "$tmp" "$f"; then
-        mv -f "$tmp" "$DIR/$f"
-    else
-        fetched=0
+    fetched=0
+    if [ "$GITHUB_BROKEN" != "1" ]; then
+        if fetch_show "$REL_BASE/$f" "$tmp" "$f"; then
+            mv -f "$tmp" "$DIR/$f"
+            fetched=1
+        elif fetch_show "$RAW_BASE/$f" "$tmp" "$f"; then
+            mv -f "$tmp" "$DIR/$f"
+            fetched=1
+        else
+            # 两个 GitHub 地址都不通时，后面的文件直接走镜像，避免每个文件都重等超时
+            GITHUB_BROKEN=1
+        fi
+    fi
+    if [ "$fetched" != "1" ]; then
         for base in $MIRROR_BASES; do
             if fetch_show "$base/$f" "$tmp" "$f"; then
                 mv -f "$tmp" "$DIR/$f"
@@ -454,10 +492,10 @@ for f in $FILES; do
                 break
             fi
         done
-        if [ "$fetched" != "1" ]; then
-            rm -f "$tmp"
-            die "下载失败：$f（检查网络能否访问 github.com 或任一 jsDelivr 镜像）"
-        fi
+    fi
+    if [ "$fetched" != "1" ]; then
+        rm -f "$tmp"
+        die "下载失败：$f（检查网络能否访问 github.com 或任一 jsDelivr 镜像）"
     fi
     ok "$f（已下载完 · $(human_size "$(file_size "$DIR/$f")")）"
 done

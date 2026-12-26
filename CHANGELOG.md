@@ -2,6 +2,25 @@
 
 格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [2.6.2] - 2026-12-26
+
+### 新增
+
+- **跨平台剪贴板读取**：Cookie 输入留空回车时，Windows 用 PowerShell `Get-Clipboard`，macOS 用 `pbpaste`，Linux 依次尝试 Termux `termux-clipboard-get`、Wayland `wl-paste`、X11 `xclip` / `xsel`；某个工具失败会自动换下一个。读取结果限制在 20000 字符以内。
+- **Windows 开机自启**：`autostart enable|disable|status` 在 Windows 上通过 `schtasks` 创建、删除、查询登录任务 `MineBBS-Auto`，执行 `pythonw.exe minebbs_auto.py daemon run`；`schtasks` 不可用或执行失败时输出任务计划程序手动配置步骤。
+- **其他平台提示**：FreeBSD / OpenBSD 的 `autostart` 输出把 `daemon start` 加入启动脚本或 cron `@reboot` 的命令，不再混用 Windows 的 `pythonw.exe` 提示。
+- README 与使用说明的运行环境表补齐 Windows / Linux / macOS / Termux 的剪贴板与开机自启说明，Pydroid 3 的一次性命令列表补到 v2.6 的完整 CLI 子命令。
+
+### 修复
+
+- `install.sh` 在 curl / wget 请求失败后仍会继续运行 Python 兜底，导致不可达的 GitHub 地址叠加 `curl 45s + Python 20s` 超时；现在系统有 curl 或 wget 时不再进入 Python 兜底，单次连接超时降到 4–5 秒，并在获取文件大小阶段显示 `正在连接…` 旋转提示。GitHub Release 与 raw 都失败后，后续文件直接走 jsDelivr 镜像，不再为每个文件重复等待。
+- `install.ps1` 在 GitHub 地址失败后跳过后续 GitHub 尝试，改为直接走 jsDelivr 镜像；下载前打印当前文件名。
+
+### 测试
+
+- 新增 `TestPlatformParity` 4 项：Windows / macOS / Linux 剪贴板命令探测、读取失败回退、五个平台的开机自启类型判定、Windows 计划任务命令与创建参数。
+- 单元测试 139 项连续 10 轮通过（累计 1390 项，失败 0）；`requests` 与 `urllib` 双后端各 139 项通过。
+
 ## [2.6.1] - 2026-12-26
 
 ### 修复

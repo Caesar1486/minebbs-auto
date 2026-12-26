@@ -59,7 +59,7 @@ import urllib.parse
 import urllib.request
 from datetime import datetime, timedelta
 
-VERSION = "2.6.1"
+VERSION = "2.6.2"
 BASE = "https://www.minebbs.com"
 
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -3692,20 +3692,58 @@ def ask_yn(prompt, default=True):
     return ans in ("y", "yes", "是", "好", "1", "true")
 
 
-def read_clipboard():
-    """尽量读系统剪贴板：Termux 装了 termux-api 时用 termux-clipboard-get。
+def _clipboard_commands():
+    """按当前平台返回可用的剪贴板读取命令列表（只探测，不执行）。
 
-    返回剪贴板文本（没装工具或读取失败返回空串）。面板里贴 Cookie 看不到
-    回显时，直接回车走这里最稳。
+    Windows 用 PowerShell 的 Get-Clipboard；macOS 用 pbpaste；Linux 按
+    Termux → Wayland（wl-paste）→ X11（xclip / xsel）顺序尝试。
     """
+    cmds = []
+    if os.name == "nt":
+        for name in ("powershell", "pwsh"):
+            exe = shutil.which(name)
+            if exe:
+                cmds.append([exe, "-NoProfile", "-Command",
+                             "[Console]::OutputEncoding=[Text.Encoding]::UTF8; Get-Clipboard -Raw"])
+                break
+        return cmds
+    if sys.platform == "darwin":
+        exe = shutil.which("pbpaste")
+        if exe:
+            cmds.append([exe])
+        return cmds
     exe = shutil.which("termux-clipboard-get")
-    if not exe:
-        return ""
-    try:
-        out = subprocess.check_output([exe], timeout=3)
-        return out.decode("utf-8", "replace").strip()
-    except Exception:
-        return ""
+    if exe:
+        cmds.append([exe])
+    wayland = os.environ.get("WAYLAND_DISPLAY") or \
+        os.environ.get("XDG_SESSION_TYPE", "").lower() == "wayland"
+    if wayland:
+        exe = shutil.which("wl-paste")
+        if exe:
+            cmds.append([exe, "--no-newline"])
+    for name, args in (("xclip", ["-selection", "clipboard", "-o"]),
+                       ("xsel", ["--clipboard", "--output"])):
+        exe = shutil.which(name)
+        if exe:
+            cmds.append([exe] + args)
+    return cmds
+
+
+def read_clipboard():
+    """读取系统剪贴板文本；没有可用工具或读取失败时返回空串。
+
+    支持 Windows、macOS、Linux（Wayland / X11）与 Termux。结果最多保留
+    20000 个字符，避免误把大段内容当成 Cookie。
+    """
+    for cmd in _clipboard_commands():
+        try:
+            out = subprocess.check_output(cmd, timeout=3, stderr=subprocess.DEVNULL)
+            text = out.decode("utf-8", "replace").strip()
+            if text:
+                return text[:20000]
+        except Exception:
+            continue
+    return ""
 
 
 def _cookie_names_summary(pairs):
@@ -3735,8 +3773,8 @@ def first_run_wizard(app):
         "请求只发往 minebbs.com",
     ], W))
     say()
-    say("  " + dim("把 Cookie 整串贴进来，回车确认；贴完看不见/只看到空行也没关系，"))
-    say("  " + dim("后面会显示解析出哪些字段。Termux 可直接回车从剪贴板读取。"))
+    say("  " + dim("把 Cookie 整串贴进来，回车确认；贴完看不见或只看到空行也没关系，"))
+    say("  " + dim("后面会显示解析出的字段。直接回车读剪贴板（Termux 需 termux-api）。"))
     try:
         raw = input("  Cookie ❯ ").strip()
     except (Exception, KeyboardInterrupt):
@@ -5572,7 +5610,8 @@ class App:
             " 4. 复制 Request Headers 里的 Cookie",
             "手机：用抓包 / 能看请求头的浏览器",
             "（形如 xf_user=...; sl-session=...）",
-            "Termux：装 termux-api 后可直接回车读剪贴板",
+            "空着回车：读取系统剪贴板",
+            "Termux 需装 termux-api",
         ]))
         say()
         say("  贴完整串 Cookie，回车确认；贴完看着是空的也没事，")
@@ -6455,8 +6494,13 @@ def _apply_update(data, path):
     os.replace(tmp, path)
 
 
+AUTOSTART_TASK = "MineBBS-Auto"
+
+
 def _autostart_kind():
-    """当前平台的开机自启方式：termux / systemd / launchd / unsupported。"""
+    """当前平台的开机自启方式：schtasks / termux / systemd / launchd / unsupported。"""
+    if os.name == "nt":
+        return "schtasks"
     if os.environ.get("TERMUX_VERSION") or os.path.isdir("/data/data/com.termux/files/usr"):
         return "termux"
     if sys.platform.startswith("linux"):
@@ -6464,6 +6508,54 @@ def _autostart_kind():
     if sys.platform == "darwin":
         return "launchd"
     return "unsupported"
+
+
+def _windows_autostart_command(script_path=None, python_exe=None):
+    """Windows 计划任务要执行的命令行：优先 pythonw.exe，避免弹出控制台窗口。"""
+    script_path = script_path or os.path.abspath(__file__)
+    python_exe = python_exe or sys.executable
+    pyw = os.path.join(os.path.dirname(python_exe), "pythonw.exe")
+    if os.path.exists(pyw):
+        python_exe = pyw
+    return '"%s" "%s" daemon run' % (python_exe, script_path)
+
+
+def _schtasks_query():
+    """Windows 计划任务是否已存在。"""
+    exe = shutil.which("schtasks")
+    if not exe:
+        return False
+    try:
+        return subprocess.call([exe, "/Query", "/TN", AUTOSTART_TASK],
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) == 0
+    except Exception:
+        return False
+
+
+def _schtasks_enable():
+    """创建登录触发的 Windows 计划任务；成功返回 True。"""
+    exe = shutil.which("schtasks")
+    if not exe:
+        return False
+    try:
+        return subprocess.call([
+            exe, "/Create", "/F", "/SC", "ONLOGON", "/TN", AUTOSTART_TASK,
+            "/TR", _windows_autostart_command(),
+        ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) == 0
+    except Exception:
+        return False
+
+
+def _schtasks_disable():
+    """删除 Windows 计划任务；成功返回 True。"""
+    exe = shutil.which("schtasks")
+    if not exe:
+        return False
+    try:
+        return subprocess.call([exe, "/Delete", "/TN", AUTOSTART_TASK, "/F"],
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) == 0
+    except Exception:
+        return False
 
 
 def _termux_boot_script(app_dir, python="python3"):
@@ -7033,16 +7125,54 @@ def cmd_update(args):
 
 
 def cmd_autostart(args):
-    """`autostart enable|disable|status`：配置开机自启（Termux:Boot / systemd / launchd）。"""
+    """`autostart enable|disable|status`：配置开机自启。
+
+    支持 Windows（计划任务）、Termux:Boot、Linux（systemd 用户服务）、
+    macOS（launchd）；其他平台输出手动配置命令。
+    """
     act = args.action or "status"
     kind = _autostart_kind()
     if kind == "unsupported":
-        say("当前平台需要手动配置开机自启（Windows 用任务计划程序）：")
-        say("  程序填 pythonw.exe，参数填 minebbs_auto.py daemon run，起始位置填 %s" % APP_DIR)
+        if act == "status":
+            say("开机自启（手动配置）：未写入系统配置")
+        else:
+            say("当前平台通过启动脚本或 cron 配置开机自启，把下面的命令加入即可：")
+        say("  cd %s && %s minebbs_auto.py daemon start"
+            % (shlex.quote(APP_DIR), shlex.quote(sys.executable)))
+        return 0 if act == "status" else 1
+    label = {
+        "schtasks": "Windows 计划任务（登录时）",
+        "termux": "Termux:Boot",
+        "systemd": "systemd 用户服务",
+        "launchd": "launchd",
+    }[kind]
+    if kind == "schtasks":
+        exists = _schtasks_query()
+        if act == "status":
+            say("开机自启（%s）：%s" % (label, "已配置" if exists else "未配置"))
+            say("  任务名  " + AUTOSTART_TASK)
+            return 0
+        if act == "enable":
+            if _schtasks_enable():
+                say("✓ 已创建计划任务：" + AUTOSTART_TASK)
+                say("  下次登录 Windows 时自动启动守护进程")
+                return 0
+            say("✗ 自动创建计划任务失败，可在任务计划程序里手动新建：")
+            say("  操作：启动程序；触发：登录时")
+            say("  程序：%s" % _windows_autostart_command().split('"')[1])
+            say("  参数：\"%s\" daemon run" % os.path.abspath(__file__))
+            say("  起始位置：%s" % APP_DIR)
+            return 1
+        if act == "disable":
+            if _schtasks_disable() or not exists:
+                say("✓ 已关闭开机自启" + ("" if exists else "（本来就没配置）"))
+                return 0
+            say("✗ 删除计划任务失败，可在任务计划程序里手动删除：" + AUTOSTART_TASK)
+            return 1
+        say("用法：autostart enable | disable | status")
         return 1
     path = _autostart_path(kind)
     exists = os.path.exists(path)
-    label = {"termux": "Termux:Boot", "systemd": "systemd 用户服务", "launchd": "launchd"}[kind]
     if act == "status":
         say("开机自启（%s）：%s" % (label, "已配置" if exists else "未配置"))
         say("  文件  " + path)
@@ -7334,7 +7464,7 @@ def cmd_status(args):
 def cmd_cookie(args):
     """`cookie "..."` 校验并保存新 Cookie；`cookie --check` 只检查当前 Cookie。
 
-    不传 raw 也没加 --check 时尝试从剪贴板读（Termux 装了 termux-api 可用）。
+    不传 raw 也没加 --check 时尝试从系统剪贴板读取（Termux 需 termux-api）。
     """
     cfg = load_config()
     if getattr(args, "check", False) and not args.raw:
@@ -7612,7 +7742,7 @@ def main():
     p_up.add_argument("--force", action="store_true", help="即使版本号相同也重新下载")
     p_up.set_defaults(func=cmd_update)
 
-    p_as = sub.add_parser("autostart", help="配置开机自启（Termux:Boot / systemd / launchd）")
+    p_as = sub.add_parser("autostart", help="配置开机自启（Termux:Boot / systemd / launchd / Windows 任务计划）")
     p_as.add_argument("action", nargs="?", default="status", choices=["enable", "disable", "status"])
     p_as.set_defaults(func=cmd_autostart)
 

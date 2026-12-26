@@ -1205,6 +1205,94 @@ class TestUpdateMirrorTag(_Base):
         self.assertIn("v2.6.0 → v2.6.2", out)
 
 
+class TestPlatformParity(_Base):
+    def test_clipboard_commands_per_platform(self):
+        """四个桌面/手机平台都能探测到剪贴板读取命令。"""
+        def which(all_names):
+            def fake(name):
+                return "/bin/" + name if name in all_names else None
+            return fake
+
+        with mock.patch.object(ma.os, "name", "nt"), \
+                mock.patch.object(ma.shutil, "which", which({"powershell"})):
+            cmds = ma._clipboard_commands()
+            self.assertEqual(len(cmds), 1)
+            self.assertIn("Get-Clipboard", cmds[0][-1])
+
+        with mock.patch.object(ma.sys, "platform", "darwin"), \
+                mock.patch.object(ma.shutil, "which", which({"pbpaste"})):
+            cmds = ma._clipboard_commands()
+            self.assertEqual(cmds, [["/bin/pbpaste"]])
+
+        with mock.patch.object(ma.sys, "platform", "linux"), \
+                mock.patch.dict(ma.os.environ, {"WAYLAND_DISPLAY": "wayland-0"}, clear=False), \
+                mock.patch.object(ma.shutil, "which", which({"termux-clipboard-get", "wl-paste", "xclip"})):
+            cmds = ma._clipboard_commands()
+            self.assertEqual([c[0] for c in cmds],
+                             ["/bin/termux-clipboard-get", "/bin/wl-paste", "/bin/xclip"])
+            self.assertEqual(cmds[1][1:], ["--no-newline"])
+            self.assertEqual(cmds[2][1:], ["-selection", "clipboard", "-o"])
+
+    def test_read_clipboard_falls_back_to_next_tool(self):
+        calls = []
+
+        def fake_check(cmd, timeout=3, stderr=None):
+            calls.append(cmd)
+            if len(calls) == 1:
+                raise OSError("first tool failed")
+            return "xf_user=136214%2Ctest; xf_session=abc".encode("utf-8")
+
+        with mock.patch.object(ma, "_clipboard_commands", lambda: [["a"], ["b"]]), \
+                mock.patch.object(ma.subprocess, "check_output", fake_check):
+            out = ma.read_clipboard()
+        self.assertIn("xf_user=136214", out)
+        self.assertEqual(len(calls), 2)
+
+    def test_autostart_kind_all_platforms(self):
+        with mock.patch.object(ma.os, "name", "nt"):
+            self.assertEqual(ma._autostart_kind(), "schtasks")
+        with mock.patch.object(ma.os, "name", "posix"), \
+                mock.patch.object(ma.sys, "platform", "linux"), \
+                mock.patch.dict(ma.os.environ, {"TERMUX_VERSION": "0.118"}, clear=False):
+            self.assertEqual(ma._autostart_kind(), "termux")
+        with mock.patch.object(ma.os, "name", "posix"), \
+                mock.patch.object(ma.sys, "platform", "linux"), \
+                mock.patch.dict(ma.os.environ, {"TERMUX_VERSION": ""}, clear=False):
+            self.assertEqual(ma._autostart_kind(), "systemd")
+        with mock.patch.object(ma.os, "name", "posix"), \
+                mock.patch.object(ma.sys, "platform", "darwin"):
+            self.assertEqual(ma._autostart_kind(), "launchd")
+        with mock.patch.object(ma.os, "name", "posix"), \
+                mock.patch.object(ma.sys, "platform", "freebsd13"):
+            self.assertEqual(ma._autostart_kind(), "unsupported")
+
+    def test_windows_schtasks_command_and_enable(self):
+        cmd = ma._windows_autostart_command(
+            script_path="C:\\Tools\\minebbs auto\\minebbs_auto.py",
+            python_exe="C:\\Python311\\python.exe")
+        self.assertIn("python.exe", cmd)
+        self.assertIn("minebbs_auto.py", cmd)
+        self.assertIn("daemon run", cmd)
+        self.assertTrue(cmd.startswith('"C:\\Python311\\python.exe" "C:\\Tools'))
+
+        calls = []
+
+        def fake_call(argv, stdout=None, stderr=None):
+            calls.append(argv)
+            return 0
+
+        with mock.patch.object(ma.shutil, "which", lambda name: "schtasks" if name == "schtasks" else None), \
+                mock.patch.object(ma.subprocess, "call", fake_call):
+            ok = ma._schtasks_enable()
+        self.assertTrue(ok)
+        argv = calls[0]
+        self.assertIn("/Create", argv)
+        self.assertIn("/SC", argv)
+        self.assertIn("ONLOGON", argv)
+        self.assertIn(ma.AUTOSTART_TASK, argv)
+        self.assertTrue(any("daemon run" in str(x) for x in argv))
+
+
 class TestParserFuzz(_Base):
     def test_parsers_never_raise_on_garbage(self):
         import random

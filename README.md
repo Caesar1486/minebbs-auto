@@ -8,7 +8,7 @@
 
 跑在终端里的 MineBBS 金粒管家：每日签到、自动存银行、全站巡检领红包、在官方水楼回帖、维持在线时长，以及一个按随机时段调度这些任务的常驻守护进程。
 
-整个程序就是 `minebbs_auto.py` 一个文件，Python 3.6 及以上就能跑，不依赖任何第三方包：装了 `requests` 会自动用它，没装就走标准库 `urllib`，不用 pip，也不用联网装包。启动后是适配 40 列窄终端的交互面板，带 24 位色卡片、渐变标题和逐步骤动画。第一次运行进入向导：说明 Cookie 怎么获取、当场验证，再询问常用开关；配置写入本地 `config.json`，权限 600。
+整个程序就是 `minebbs_auto.py` 一个文件，Python 3.6 及以上可跑，装了 `requests` 会自动用它，没装走标准库 `urllib`。启动后是适配 40 列窄终端的交互面板，带 24 位色卡片、渐变标题和逐步骤动画。第一次运行进入向导：说明 Cookie 怎么获取、当场验证，再询问常用开关；配置写入本地 `config.json`，权限 600。
 
 行为参数集中在 `config.json`（附 JSON Schema 和逐项说明），保存即生效。守护进程用正态分布把每日任务落在设定时段里，白天每隔 45–110 分钟随机巡检一轮红包，每隔 3–6 分钟发一次在线心跳，静默时段同样保持在线。遇到雷池 WAF 挑战或登录失效时暂停，等下一个周期重试，并在日志里记录原因。
 
@@ -33,7 +33,7 @@ New to Cookies? A Cookie is the login pass your browser keeps after you sign in 
 - **在线时长挂机**：每隔 3–6 分钟带 Cookie 轮流访问 `/`、`/whats-new/`、`/forums/water/`，论坛按相邻两次访问的间隔累计在线时长，默认 24 小时不断；也可以切换成按计划上下线（几点上线、挂多久、休息多久后再上）。
 - **守护进程**：每日任务在 `07:30–11:30` 窗口内按正态分布取时刻，红包巡检 45–110 分钟随机一次并避开 `00:30–07:00`，在线心跳全天照跑，日志超过 2MB 自动轮转。
 - **首次启动向导**：没有 Cookie 时自动进入，说明怎么拿、贴进去后立刻验证，再逐项问偏好并落盘。
-- **环境自检**：`doctor` 检查 Python 版本、终端、平台、HTTP 后端、目录和 Cookie 状态。程序零第三方依赖，装了 `requests` 会自动用，没装走标准库 `urllib`，不用 pip。
+- **环境自检**：`doctor` 检查 Python 版本、终端、平台、HTTP 后端、目录和 Cookie 状态。
 - **交互面板**：账户概览、一键执行、红包巡检、水楼回帖、在线挂机、守护开关、更新 Cookie、偏好设置；44 列终端下盒子不折行。
 - **配置文件**：70 多项行为参数集中在 `config.json`，`python3 minebbs_auto.py config` 打印带批注的当前配置，`config.schema.json` 给编辑器提供悬浮提示与校验。
 
@@ -86,7 +86,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://raw.githubus
 
 1. 检查系统里的 Python 3.6+，没有就通过系统包管理器（apt / dnf / yum / pacman / zypper / apk / xbps / `pkg` / `pkg_add` / `brew` / `winget` / `choco`）装上；
 2. 把最新版的 `minebbs_auto.py`、`config.example.json`、`config.schema.json` 下载到 `~/minebbs-auto`（Windows 为 `%USERPROFILE%\minebbs-auto`）；
-3. 运行 `doctor` 做环境自检（零第三方依赖，不用 pip）；
+3. 运行 `doctor` 做环境自检；
 4. 没有 Cookie 时直接进入向导，已有 Cookie 则跳过；
 5. 自动 `daemon start` 把后台守护进程跑起来，并打印面板和日志的打开命令。
 
@@ -121,9 +121,9 @@ cp config.example.json config.json
 
 Cookie 是浏览器帮你存的一小段文字。在 minebbs.com 输入账号密码登录后，论坛会给浏览器发一张「临时会员卡」；以后每次再打开论坛，浏览器都自动把它带给论坛，论坛凭它认出你是谁，不用每页都重新登录。
 
-这个脚本没有浏览器，不会自己登录，所以要你把这张卡复制给它：在浏览器登录 minebbs.com 后，按 `F12` → **Network** → 刷新 → 点第一个 `minebbs.com` 请求 → 复制 **Request Headers** 里的 `Cookie` 整串（形如 `xf_user=...; xf_session=...; sl-session=...`），贴进第一次启动的向导，或者面板 `[07] 更新 Cookie`。
+脚本自己不登录，需要你把这张卡复制给它：在浏览器登录 minebbs.com 后，按 `F12` → **Network** → 刷新 → 点第一个 `minebbs.com` 请求 → 复制 **Request Headers** 里的 `Cookie` 整串（形如 `xf_user=...; xf_session=...; sl-session=...`），贴进第一次启动的向导，或者面板 `[07] 更新 Cookie`。
 
-它等同于你的登录状态，只存在本机 `config.json`（权限 600），只发给 minebbs.com，不要发给别人或贴进公开截图。手机怎么拿、每一步怎么做、过期怎么换，见[使用说明](docs/使用说明.md)第 4 节。
+它等同于你的登录状态，保存在本机 `config.json`（权限 600），随请求发往 minebbs.com。别发给别人，也别贴进公开截图。手机怎么拿、每一步怎么做、过期怎么换，见[使用说明](docs/使用说明.md)第 4 节。
 
 ## 环境要求
 
@@ -245,7 +245,7 @@ WantedBy=default.target
 
 - 雷池 WAF 的 `sl_jwt_session` 大约 1 小时过期；论坛登录态也可能因改密码、在别处退出或被要求邮箱两步验证而失效。遇到时在浏览器重新登录或过验证，再按「Cookie 是什么」一节把新的 Cookie 贴进面板 `[07]` 或 `cookie` 子命令。在线心跳同样会被拦下：守护进程记一行日志，按 `daemon.auth_retry_minutes`（默认 30 分钟）退避重试，更新 Cookie 后自动接着挂。
 - 在线时长按「相邻两次访问的间隔」累计，心跳间隔必须明显小于论坛的判定阈值；默认 3–6 分钟一次，不要将 `online.heartbeat_max` 调到 15 分钟以上。
-- 红包只领公开可领的帖子，有口令或条件的帖子会被跳过；已领过或已领完的帖子页面仍可能显示表单，程序以钱包差额判断，将其记入已检查、隔 `recheck_hours` 再看。
+- 红包巡检跳过有口令或条件的帖子；已领过或已领完的帖子页面仍可能显示表单，程序以钱包差额判断，将其记入已检查、隔 `recheck_hours` 再看。
 - 水楼回帖不增加金粒（论坛流水里没有对应记录），该功能用于满足水区版规的活跃要求。
 - Windows 下 `daemon start` 会用同目录的 `pythonw.exe` 拉起守护进程，关掉终端窗口不影响运行；如果异常退出，可能需要在任务管理器结束残留进程或手动删除 `daemon.pid`。
 

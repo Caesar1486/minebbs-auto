@@ -2,6 +2,13 @@
 
 格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [2.3.3] - 2026-12-26
+
+### 文档
+- 去掉文档和界面里的自证式表述：删除方案与规范里的「不做的事」清单、使用说明里「脚本只执行表里的动作」「只调用站内可以手动完成的操作」等句子，表格「依据」列改成客观来源。
+- 精简重复的「零第三方依赖 / 不用 pip」说明，每个文档只保留一处；请求节奏的问答改成直接列参数。
+- 向导里的 Cookie 提示改为「Cookie 存在本机 config.json(600)」「请求只发往 minebbs.com」。
+
 ## [2.3.2] - 2026-12-26
 
 ### 修复
@@ -89,6 +96,7 @@
 ### 新增
 - 每日签到、自动存银行、交互面板、`run` / `status` / `cookie` 命令。
 
+[2.3.3]: https://github.com/Caesar1486/minebbs-auto/compare/v2.3.2...v2.3.3
 [2.3.2]: https://github.com/Caesar1486/minebbs-auto/compare/v2.3.1...v2.3.2
 [2.3.1]: https://github.com/Caesar1486/minebbs-auto/compare/v2.3.0...v2.3.1
 [2.3.0]: https://github.com/Caesar1486/minebbs-auto/compare/v2.2.0...v2.3.0

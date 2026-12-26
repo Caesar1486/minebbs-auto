@@ -10,7 +10,7 @@
 #
 # 流程：检查 Python 3.6+（缺了用 winget / choco 装）→ 下载最新版到安装目录 →
 # 环境自检 → 没有 Cookie 时进入向导 → 已有 Cookie 或向导完成后自动启动守护进程。
-# 程序本身不依赖第三方包，不需要 pip。
+# 程序本身不用装第三方包。
 
 $ErrorActionPreference = "Stop"
 $Repo = "Caesar1486/minebbs-auto"

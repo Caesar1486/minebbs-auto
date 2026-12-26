@@ -31,7 +31,7 @@ MineBBS 金粒管家 · minebbs_auto.py
 所有参数都在 config.json 里（结构见 config.schema.json / docs/配置说明.md），
 改完存盘即生效；config.json 没写的键自动用 DEFAULT_CONFIG 里的默认值。
 
-环境：Python 3.6+ 即可，不依赖任何第三方包（装了 requests 会自动用，没装走标准库 urllib）。
+环境：Python 3.6+，装了 requests 会自动用，没装走标准库 urllib。
 """
 
 import argparse
@@ -54,7 +54,7 @@ import urllib.parse
 import urllib.request
 from datetime import datetime, timedelta
 
-VERSION = "2.3.2"
+VERSION = "2.3.3"
 BASE = "https://www.minebbs.com"
 
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -1962,8 +1962,8 @@ def first_run_wizard(app):
         "3) 手机：用可看请求头的浏览器",
         "   或抓包工具抄同款 Cookie 串",
         "",
-        "Cookie 只存本机 config.json(600)",
-        "只发给 minebbs.com，不去别处",
+        "Cookie 存在本机 config.json(600)",
+        "请求只发往 minebbs.com",
     ], W))
     say()
     say("  " + dim("把 Cookie 整串贴进来，回车确认（不回显）"))

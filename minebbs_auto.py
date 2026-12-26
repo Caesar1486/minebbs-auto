@@ -26,7 +26,7 @@ MineBBS 金粒管家 · minebbs_auto.py
     python3 minebbs_auto.py daemon status  # 看状态
     python3 minebbs_auto.py cookie "xf_user=...; xf_session=..."
     python3 minebbs_auto.py cookie --check # 检查当前 Cookie 是否还有效
-    python3 minebbs_auto.py history        # 查看最近执行记录
+    python3 minebbs_auto.py history        # 查看最近执行与手动操作记录
     python3 minebbs_auto.py autostart enable   # 配置开机自启
     python3 minebbs_auto.py update         # 更新到 GitHub 最新 Release
     python3 minebbs_auto.py doctor         # 环境自检
@@ -59,7 +59,7 @@ import urllib.parse
 import urllib.request
 from datetime import datetime, timedelta
 
-VERSION = "2.6.9"
+VERSION = "2.6.10"
 BASE = "https://www.minebbs.com"
 
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -888,6 +888,116 @@ def append_history(rec):
                     f.writelines(lines[-max_lines:])
     except Exception:
         pass
+
+
+def record_manual_event(action, ok, summary, **fields):
+    """把一次手动写操作追加到 history.jsonl。
+
+    action 是 shop_buy / vip_renew / transfer / withdraw 之一；ok 记录操作
+    是否成功；summary 是 history 命令显示的一行摘要；其余字段原样写入，
+    例如商品 ID、数量、金额、币种、错误原因。写历史失败由 append_history
+    静默处理，不影响已经完成的论坛操作。
+    """
+    now = time.time()
+    rec = {
+        "ts": now,
+        "date": time.strftime("%Y-%m-%d", time.localtime(now)),
+        "kind": "manual",
+        "action": action,
+        "ok": bool(ok),
+        "summary": str(summary or ""),
+    }
+    rec.update(fields)
+    append_history(rec)
+
+
+def record_shop_buy(r, item_id, qty):
+    """记录一次手动商店购买（成功或失败）及其金额、币种和结果消息。"""
+    name = r.get("item") or ("商品 %s" % item_id)
+    cost = r.get("cost")
+    if cost is None:
+        cost = r.get("price")
+    if cost is not None:
+        try:
+            cost = float(cost)
+        except (TypeError, ValueError):
+            cost = None
+    cur = str(r.get("currency") or "")
+    if cost is not None:
+        summary = "%s × %d，%s %s" % (name, qty, fmt_money(cost), cur)
+    else:
+        summary = "%s × %d" % (name, qty)
+    record_manual_event("shop_buy", bool(r.get("ok")), summary,
+                        item_id=item_id, item=name, quantity=qty,
+                        cost=cost, currency=cur,
+                        message=str(r.get("message") or ""))
+
+
+def record_vip_renew(r, plan="", cost=None):
+    """记录一次手动 VIP 续费（成功或失败）；dry-run 不应调用本函数。"""
+    plan = str(r.get("plan") or plan or "VIP")
+    if cost is None:
+        cost = r.get("cost")
+    if cost is not None:
+        try:
+            cost = float(cost)
+        except (TypeError, ValueError):
+            cost = None
+    if cost is not None:
+        summary = "续费 %s，%s 金粒" % (plan, fmt_money(cost))
+    else:
+        summary = "续费 %s" % plan
+    record_manual_event("vip_renew", bool(r.get("renewed")), summary,
+                        plan=plan, cost=cost, currency="金粒",
+                        message=str(r.get("reason") or ""))
+
+
+def record_transfer(to_user, amount, r):
+    """记录一次手动转账（成功或失败）。"""
+    try:
+        amt = float(amount)
+        summary = "给 %s 转账 %s 金粒" % (to_user, fmt_money(amt))
+    except (TypeError, ValueError):
+        amt = amount
+        summary = "给 %s 转账 %s 金粒" % (to_user, amount)
+    record_manual_event("transfer", bool(r.get("ok")), summary,
+                        to=str(to_user), amount=amt, currency="金粒",
+                        message=str(r.get("message") or ""))
+
+
+def record_withdraw(amount, r):
+    """记录一次手动取款（成功或失败）；dry-run 不应调用本函数。"""
+    try:
+        amt = float(amount)
+        summary = "取款 %s 金粒" % fmt_money(amt)
+    except (TypeError, ValueError):
+        amt = amount
+        summary = "取款 %s 金粒" % amount
+    ok = (not r.get("skipped")) and float(r.get("withdrawn") or 0) > 0
+    record_manual_event("withdraw", ok, summary,
+                        amount=amt, withdrawn=float(r.get("withdrawn") or 0),
+                        currency="金粒", wallet_after=r.get("wallet_after"),
+                        deposit_after=r.get("deposit_after"),
+                        message=str(r.get("reason") or ""))
+
+
+def _manual_spend_text(recs):
+    """按币种汇总手动记录金额，返回「金额 币种」文本；没有金额返回 0。"""
+    totals = {}
+    for r in recs:
+        cur = str(r.get("currency") or "金粒")
+        val = r.get("cost")
+        if val is None:
+            val = r.get("amount")
+        try:
+            val = float(val or 0)
+        except (TypeError, ValueError):
+            val = 0.0
+        if val:
+            totals[cur] = totals.get(cur, 0.0) + val
+    if not totals:
+        return "0"
+    return " · ".join("%s %s" % (fmt_money(v), k) for k, v in totals.items())
 
 
 def load_history(n=5):
@@ -6138,6 +6248,7 @@ class App:
             "tx": [], "rows": [], "ledger": None, "export_path": "",
             "rank": None, "rank_key": rank_keys[0], "shop": None, "inventory": None,
             "cart": None, "last_fetch": 0.0, "comm": None, "vip_plan": "",
+            "shop_page": 0, "shop_detail": None,
         }
 
         # ---- 各分页的数据加载（不发动画，safe_load 负责包 try / spin） ----
@@ -6211,6 +6322,7 @@ class App:
 
             商品列表是必需数据，失败直接向上抛；背包和付款台是附加信息，
             单项失败时保留空值 / None，不影响商店页其余内容显示。
+            重新拉取商店数据时清掉已打开的商品详情，避免展示过期价格或库存。
             """
             st, html = self.client.get("/tool-shop/")
             if is_waf(st, html):
@@ -6245,6 +6357,7 @@ class App:
             except Exception:
                 cart_data = None
             meta["cart"] = cart_data
+            meta["shop_detail"] = None
 
         LOADERS = {"overview": _load_overview, "ledger": _load_ledger, "vip": _load_vip,
                    "community": _load_community, "rank": _load_rank, "shop": _load_shop}
@@ -6665,8 +6778,15 @@ class App:
                 secs.append(("全部榜单", [dim(cut(" · ".join(all_names)))]))
             return secs
 
+        SHOP_PAGE_SIZE = 10
+
         def sections_shop():
-            """商店分页内容：背包（含购物车摘要）、在售商品前 10 个与操作提示。"""
+            """商店分页内容：背包、每页 10 个在售商品、可选商品详情与操作提示。
+
+            meta["shop_page"] 保存当前页码（从 0 开始），商品数量变化后这里
+            会把越界页码夹回最后一页；meta["shop_detail"] 是面板按 v 查看
+            某个商品时保存的预检结果，刷新或翻页后清空。
+            """
             goods = meta.get("shop")
             inv = meta.get("inventory")
             if goods is None:
@@ -6688,9 +6808,68 @@ class App:
                     cart_data.get("count") or len(cart_data["items"]),
                     (" · " + tot) if tot else "")), GOLD))
             secs.append(("背包", bag_lines))
-            # 在售商品只展示前 10 条；售罄 / 下架 / 无价格的商品显示状态文字。
+
+            # 商品详情：只在用户按 v 查看某个商品后出现，展示预检拿到的
+            # 价格、库存、用户组、限购、钱包余额和可购买状态。
+            det = meta.get("shop_detail") or {}
+            pre = det.get("pre") or {}
+            if det and pre:
+                sid = int(det.get("id") or 0)
+                title = pre.get("item") or ("商品 #%d" % sid)
+                price = pre.get("price")
+                if price is not None:
+                    price_txt = "%s %s" % (fmt_money(price), pre.get("currency") or "")
+                else:
+                    price_txt = "价格未显示"
+                d_lines = [line2("#%d %s" % (sid, title), price_txt, MINT, GOLD)]
+                stock_txt = str(pre.get("stock") or "").strip() or "页面未显示"
+                lim_n = pre.get("stock_limit")
+                if lim_n is not None:
+                    stock_txt += "（最多可买 %d 件）" % int(lim_n)
+                d_lines.append(dim(cut("库存：" + stock_txt)))
+                group = str(pre.get("group") or "").strip() or "未显示"
+                limit = str(pre.get("limit") or "").strip() or "未显示"
+                d_lines.append(dim(cut("用户组：" + group)))
+                d_lines.append(dim(cut("限购：" + limit)))
+                wallet = pre.get("wallet") or {}
+                if wallet:
+                    w_parts = []
+                    for k in ("金粒", "钻石", "紫水晶"):
+                        if k in wallet:
+                            w_parts.append("%s %s" % (k, fmt_money(wallet[k])))
+                    for k, v in wallet.items():
+                        if k not in ("金粒", "钻石", "紫水晶"):
+                            w_parts.append("%s %s" % (k, fmt_money(v)))
+                    w_txt = " · ".join(w_parts)
+                else:
+                    w_txt = "页面未显示"
+                d_lines.append(dim(cut("钱包：" + w_txt)))
+                if pre.get("available") is False:
+                    st_txt, st_col = "当前已售罄或已下架", RED
+                elif pre.get("stock_ok") is False:
+                    st_txt, st_col = "库存不足，当前数量买不了", RED
+                elif pre.get("balance_ok") is False:
+                    st_txt, st_col = "余额不足", RED
+                elif group not in ("", "无限制", "不限"):
+                    st_txt, st_col = "可购买（需符合上面的用户组）", GOLD
+                else:
+                    st_txt, st_col = "可购买", GREEN
+                d_lines.append(fg(cut("状态：" + st_txt), st_col))
+                secs.append(("商品详情 #%d" % sid, d_lines))
+
+            total = len(goods)
+            pages = max(1, (total + SHOP_PAGE_SIZE - 1) // SHOP_PAGE_SIZE)
+            try:
+                page = int(meta.get("shop_page") or 0)
+            except (TypeError, ValueError):
+                page = 0
+            page = min(max(page, 0), pages - 1)
+            meta["shop_page"] = page
+            start = page * SHOP_PAGE_SIZE
+            page_items = goods[start:start + SHOP_PAGE_SIZE]
+            # 售罄 / 下架 / 无价格的商品显示状态文字，不可购买。
             gl = []
-            for it in goods[:10]:
+            for it in page_items:
                 available = it.get("available", True) is not False and it.get("price") is not None
                 if available:
                     right = "%s %s" % (fmt_money(it.get("price")), it.get("currency") or "")
@@ -6703,12 +6882,23 @@ class App:
                 txt = line2("#%d %s%s" % (it["id"], title, extra), right,
                             MINT if available else DIMC, GOLD if available else DIMC)
                 gl.append(txt)
-            if not gl:
+            if total == 0:
                 gl = [dim("（没解析到在售商品）")]
-            secs.append(("在售商品（前 10 个）", gl))
-            secs.append(("提示", [dim(cut("b 买 17 或 17x2；x 清购物车；售罄/下架不能买。")),
-                                dim(cut("常买：17 金粒顶贴卡 100 金粒；9 蓝高亮卡 500 金粒。")),
-                                dim(cut("自动顶贴/高亮在偏好设置里另有开关，默认关闭。"))]))
+                shop_title = "在售商品（0 个）"
+            elif pages > 1:
+                shop_title = "在售商品（%d/%d 页）" % (page + 1, pages)
+                gl.append(dim("第 %d-%d 个 / 共 %d 个" % (
+                    start + 1, start + len(page_items), total)))
+            else:
+                shop_title = "在售商品（共 %d 个）" % total
+            secs.append((shop_title, gl))
+            secs.append(("提示", [
+                dim(cut("n/p 翻页 · v 详情 · b 买 · x 清车。")),
+                dim(cut("售罄/下架不能买。")),
+                dim(cut("b 支持 17 或 17x2；v 输入商品 ID，留空关闭详情。")),
+                dim(cut("常买：17 金粒顶贴卡 100 金粒；9 蓝高亮卡 500 金粒。")),
+                dim(cut("自动顶贴/高亮在偏好设置里另有开关，默认关闭。")),
+            ]))
             return secs
 
         SECTIONS = {"overview": sections_overview, "ledger": sections_ledger, "vip": sections_vip,
@@ -6727,7 +6917,7 @@ class App:
                 "vip": vip_full,
                 "community": "←→/1-6 切页 · r 刷新 · q 返回",
                 "rank": "←→/1-6 切页 · ↑↓ 换榜 · r 刷新 · q 返回",
-                "shop": "←→/1-6 切页 · b 买商品 · x 清购物车 · r 刷新 · q 返回",
+                "shop": "←→/1-6 切页 · n/p 翻页 · v 详情 · b 买 · x 清车 · q 返回",
             }[tab]
             short = {
                 "overview": "←→ 切页 · d 存钱 · w 取款 · r 刷新 · q 返回",
@@ -6735,7 +6925,7 @@ class App:
                 "vip": vip_short,
                 "community": "←→ 切页 · r 刷新 · q 返回",
                 "rank": "←→ 切页 · ↑↓ 换榜 · r 刷新 · q 返回",
-                "shop": "←→ 切页 · b 买 · x 清车 · r 刷新 · q 返回",
+                "shop": "←→切页 · n/p翻页 · v详情 · b买 · q返回",
             }[tab]
             return full if dw(full) <= cols - 2 else short
 
@@ -6913,6 +7103,7 @@ class App:
                         self.client.sync_cookies()
                     except Exception:
                         pass
+                    record_withdraw(amt, wr)
                     if wr.get("wallet_after") is not None and isinstance(self.snap, dict):
                         self.snap["wallet"] = wr["wallet_after"]
                     if wr.get("deposit_after") is not None and isinstance(self.bank, dict):
@@ -7016,6 +7207,7 @@ class App:
                 try:
                     vr = spin("检查 / 提交 VIP 续费 …", lambda: do_vip_renew(
                         self.client, self.cfg, force=True, option=(pref or None)))
+                    record_vip_renew(vr, plan_name, cost)
                     meta["note"] = ("续费成功：" if vr.get("renewed") else "没续成：") + str(vr.get("reason") or "")
                     if vr.get("renewed"):
                         self._reload_after_vip()
@@ -7036,6 +7228,56 @@ class App:
                 idx = (idx + (1 if key == "down" else -1)) % len(rank_keys)
                 meta["rank_key"] = rank_keys[idx]
                 refresh_current(False)
+                continue
+            if cur == "shop" and key in ("n", "p"):
+                # 翻页：商品列表每页 10 个；翻页时关闭详情，回到商品列表。
+                goods = meta.get("shop") or []
+                pages = max(1, (len(goods) + SHOP_PAGE_SIZE - 1) // SHOP_PAGE_SIZE)
+                if pages <= 1:
+                    meta["note"] = "只有 1 页商品"
+                    continue
+                try:
+                    page = int(meta.get("shop_page") or 0)
+                except (TypeError, ValueError):
+                    page = 0
+                page = (page + (1 if key == "n" else -1)) % pages
+                meta["shop_page"] = page
+                meta["shop_detail"] = None
+                start = page * SHOP_PAGE_SIZE + 1
+                end = min((page + 1) * SHOP_PAGE_SIZE, len(goods))
+                meta["note"] = "商品第 %d/%d 页（第 %d-%d 个）" % (
+                    page + 1, pages, start, end)
+                continue
+            if cur == "shop" and key == "v":
+                # 商品详情只做只读预检，不打开购买页、不提交任何 POST；
+                # 留空会关闭已打开的详情，输入 #17 / 17 都可以。
+                raw = ask("要查看的商品 ID（留空关闭详情）：")
+                if not raw:
+                    if meta.get("shop_detail"):
+                        meta["shop_detail"] = None
+                        meta["note"] = "已关闭商品详情"
+                    continue
+                raw_id = raw.lstrip("#").strip()
+                if not raw_id.isdigit():
+                    meta["note"] = "商品 ID 要是数字（如 17）"
+                    continue
+                sid = int(raw_id)
+                item = next((x for x in (meta.get("shop") or []) if x.get("id") == sid), None)
+                if item is None:
+                    meta["note"] = "没有编号为 %d 的商品（按 r 刷新列表）" % sid
+                    continue
+                try:
+                    pre = spin("读取商品详情 …",
+                               lambda: do_buy_item(self.client, self.cfg, sid, confirm=False))
+                except WafBlocked:
+                    self.err = "waf"
+                    exit_if_auth()
+                    return
+                except Exception as e:  # noqa
+                    meta["note"] = "读取商品详情出错：" + str(e)[:50]
+                    continue
+                meta["shop_detail"] = {"id": sid, "pre": pre}
+                meta["note"] = "已打开商品 #%d 详情；按 v 留空关闭" % sid
                 continue
             if cur == "shop" and key == "x":
                 # 清空购物车：先读当前件数，确认后调用 remove_cart_items()，
@@ -7126,6 +7368,7 @@ class App:
                     # confirm=True 会重新读取最新详情页和付款台再提交，避免沿用
                     # 预检阶段的旧余额 / 旧购物车状态；成功后刷新 Cookie 和当前页。
                     br = spin("提交购买 …", lambda: do_buy_item(self.client, self.cfg, sid, confirm=True, quantity=qty))
+                    record_shop_buy(br, sid, qty)
                     meta["note"] = ("购买成功：" if br.get("ok") else "没买成：") + str(br.get("message") or "")
                     try:
                         self.client.sync_cookies()
@@ -8363,7 +8606,10 @@ def _autostart_path(kind):
 
 
 def cmd_withdraw(args):
-    """`withdraw 100` / `withdraw --all`：从银行取款回钱包（必须 --yes 才提交）。"""
+    """`withdraw 100` / `withdraw --all`：从银行取款回钱包（必须 --yes 才提交）。
+
+    真正提交的取款会按手动操作写入 history.jsonl；--dry-run 不写历史。
+    """
     cfg = load_config()
     if not args.yes and not args.dry_run:
         say("取款会把银行里的金粒放回钱包；确认请在命令后加 --yes（先用 --dry-run 检查也可以）")
@@ -8394,6 +8640,8 @@ def cmd_withdraw(args):
         res = spin("取款 %s 金粒 …" % fmt_money(amount),
                    lambda: do_withdraw(client, cfg, amount, check_only=args.dry_run))
         client.sync_cookies()
+        if not args.dry_run:
+            record_withdraw(amount, res)
         if res.get("skipped"):
             say("跳过：" + str(res.get("reason") or ""))
             return 0
@@ -8505,7 +8753,10 @@ def cmd_rank(args):
 
 
 def cmd_vip(args):
-    """`vip [--auto on|off] [--plan 套餐|升级ID] [--renew [--force] [--dry-run] --yes]`：VIP 状态与续费。"""
+    """`vip [--auto on|off] [--plan 套餐|升级ID] [--renew [--force] [--dry-run] --yes]`：VIP 状态与续费。
+
+    --renew 不带 --dry-run 时会把手动续费结果写入 history.jsonl。
+    """
     cfg = load_config()
     vc = cfg.setdefault("vip", {})
     if args.auto:
@@ -8569,6 +8820,8 @@ def cmd_vip(args):
                 client, cfg, force=args.force, dry_run=args.dry_run,
                 option=(getattr(args, "plan", None) or None)))
             client.sync_cookies()
+            if not args.dry_run:
+                record_vip_renew(r, getattr(args, "plan", None) or "", r.get("cost"))
             if args.json:
                 say(json.dumps(r, ensure_ascii=False, indent=2))
                 return 0
@@ -8735,6 +8988,7 @@ def cmd_shop(args):
             r = spin("购买商品 #%s …" % args.item_id,
                      lambda: do_buy_item(client, cfg, args.item_id, confirm=True, quantity=qty))
             client.sync_cookies()
+            record_shop_buy(r, args.item_id, qty)
             if args.json:
                 say(json.dumps(r, ensure_ascii=False, indent=2))
                 return 0 if r.get("ok") else 1
@@ -8751,7 +9005,10 @@ def cmd_shop(args):
 
 
 def cmd_transfer(args):
-    """`transfer <用户名> <金额> [--message ...] [--yes]`：转金粒给站内用户。"""
+    """`transfer <用户名> <金额> [--message ...] [--yes]`：转金粒给站内用户。
+
+    每次 --yes 转账无论成功失败都会记入 history.jsonl。
+    """
     cfg = load_config()
     if not args.yes:
         say("转账会真实扣金粒；确认请在命令后加 --yes")
@@ -8761,6 +9018,7 @@ def cmd_transfer(args):
         r = spin("给 %s 转账 …" % args.user, lambda: do_transfer(
             client, cfg, args.user, args.amount, message=args.message, confirm=True))
         client.sync_cookies()
+        record_transfer(args.user, args.amount, r)
         if args.json:
             say(json.dumps(r, ensure_ascii=False, indent=2))
             return 0 if r.get("ok") else 1
@@ -8813,7 +9071,11 @@ def cmd_community(args):
 
 
 def cmd_report(args):
-    """`report [--days 7] [--offline] [--save]`：最近 N 天收支 / 执行周报。"""
+    """`report [--days 7] [--offline] [--save]`：最近 N 天收支 / 执行周报。
+
+    每日流程与手动操作分开统计：每日流程只数没有 kind 字段的记录；手动
+    买商品 / VIP 续费 / 转账 / 取款按成功次数和金额汇总到「手动操作」。
+    """
     cfg = load_config()
     days = max(1, min(90, int(args.days or 7)))
     now = time.time()
@@ -8829,20 +9091,43 @@ def cmd_report(args):
                 picked.append(r)
         except (TypeError, ValueError):
             continue
+    # history.jsonl 同时保存每日流程记录（无 kind）和手动操作记录
+    # （kind="manual"）；周报只把前者算作每日流程执行次数。
+    runs = [r for r in picked if r.get("kind") != "manual"]
+    manual = [r for r in picked if r.get("kind") == "manual"]
+    manual_ok = [r for r in manual if r.get("ok")]
+    manual_fail = [r for r in manual if not r.get("ok")]
+    shop_ok = [r for r in manual_ok if r.get("action") == "shop_buy"]
+    vip_ok = [r for r in manual_ok if r.get("action") == "vip_renew"]
+    tr_ok = [r for r in manual_ok if r.get("action") == "transfer"]
+    wd_ok = [r for r in manual_ok if r.get("action") == "withdraw"]
+    wd_total = sum(float(r.get("amount") or 0) for r in wd_ok)
     lines = []
     lines.append("MineBBS 金粒管家 v%s · 最近 %d 天周报" % (VERSION, days))
     lines.append("生成时间：%s" % time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(now)))
     lines.append("")
     lines.append("每日流程：执行 %d 次 · 签到 %d 天 · 水楼 %d 次 · 红包 %d 个（+%.2f 金粒）" % (
-        len(picked), sum(1 for r in picked if r.get("signed")),
-        sum(1 for r in picked if r.get("water") and (r.get("water") or {}).get("ok")),
-        sum(len(r.get("red_claimed") or []) for r in picked),
-        sum(float(r.get("red_earned") or 0) for r in picked)))
+        len(runs), sum(1 for r in runs if r.get("signed")),
+        sum(1 for r in runs if r.get("water") and (r.get("water") or {}).get("ok")),
+        sum(len(r.get("red_claimed") or []) for r in runs),
+        sum(float(r.get("red_earned") or 0) for r in runs)))
     lines.append("自动存银行：累计 %.2f 金粒 · VIP 自动续费 %d 次 · 自动转账 %d 次" % (
-        sum(float(r.get("deposited") or 0) for r in picked),
-        sum(1 for r in picked if r.get("vip_renewed")),
-        sum(1 for r in picked if r.get("transferred"))))
-    data = {"days": days, "runs": len(picked), "generated": now}
+        sum(float(r.get("deposited") or 0) for r in runs),
+        sum(1 for r in runs if r.get("vip_renewed")),
+        sum(1 for r in runs if r.get("transferred"))))
+    lines.append("手动操作：共 %d 次（成功 %d · 失败 %d）" % (
+        len(manual), len(manual_ok), len(manual_fail)))
+    lines.append("  购物 %d 次（%s） · VIP 续费 %d 次（%s） · 转账 %d 次（%s） · 取款 %d 次（合计 %s 金粒）" % (
+        len(shop_ok), _manual_spend_text(shop_ok),
+        len(vip_ok), _manual_spend_text(vip_ok),
+        len(tr_ok), _manual_spend_text(tr_ok),
+        len(wd_ok), fmt_money(wd_total)))
+    data = {"days": days, "runs": len(runs), "generated": now,
+            "manual": {
+                "count": len(manual), "ok": len(manual_ok), "failed": len(manual_fail),
+                "shop_buy": len(shop_ok), "vip_renew": len(vip_ok),
+                "transfer": len(tr_ok), "withdraw": len(wd_ok),
+            }}
     if not args.offline:
         client = MineBBS(cfg)
         try:
@@ -8894,7 +9179,7 @@ def cmd_report(args):
 
 
 def cmd_history(args):
-    """`history [N]`：查看最近的执行记录（--json 输出原始 JSON）。"""
+    """`history [N]`：查看最近的执行记录和手动操作记录（--json 输出原始 JSON）。"""
     n = getattr(args, "limit", None) or 15
     try:
         n = max(1, min(200, int(n)))
@@ -8907,10 +9192,20 @@ def cmd_history(args):
     if not recs:
         say("还没有执行记录（跑一轮 run 或等守护执行后就有了）")
         return 0
-    say("最近 %d 条执行记录（从旧到新）" % len(recs))
+    say("最近 %d 条记录（从旧到新）" % len(recs))
+    manual_labels = {"shop_buy": "买商品", "vip_renew": "VIP 续费",
+                     "transfer": "转账", "withdraw": "取款"}
     for r in recs:
         ts0 = r.get("ts")
         when = fmt_ts(ts0) if ts0 else (r.get("date") or "—")
+        if r.get("kind") == "manual":
+            label = manual_labels.get(r.get("action"), "手动操作")
+            detail = str(r.get("summary") or label)
+            if not r.get("ok") and r.get("message"):
+                detail += "：" + str(r.get("message"))[:40]
+            say("  " + when + "  手动 %s %s %s" % (
+                label, "✓" if r.get("ok") else "✗", detail[:60]))
+            continue
         parts = []
         if r.get("signed"):
             parts.append("签到 ✓")
@@ -9709,7 +10004,7 @@ def main():
     p_st = sub.add_parser("status", help="打印账户概览")
     p_st.set_defaults(func=cmd_status)
 
-    p_hist = sub.add_parser("history", help="查看最近执行记录")
+    p_hist = sub.add_parser("history", help="查看最近执行与手动操作记录")
     p_hist.add_argument("limit", nargs="?", type=int, default=15, help="显示最近多少条（默认 15，最多 200）")
     p_hist.add_argument("--json", action="store_true", help="输出原始 JSON")
     p_hist.set_defaults(func=cmd_history)

@@ -1112,11 +1112,13 @@ class TestCliAndConfig(_Base):
 
         cli = FakeClient(routes=get, posts=post)
         old_mb, old_spin = ma.MineBBS, ma.spin
+        old_hist = ma.HISTORY_PATH
         ma.MineBBS = lambda cfg: cli
         ma.spin = lambda label, fn: fn()
         old_cfg = ma.CONFIG_PATH
         with tempfile.TemporaryDirectory() as d:
             ma.CONFIG_PATH = os.path.join(d, "config.json")
+            ma.HISTORY_PATH = os.path.join(d, "history.jsonl")
             try:
                 # 不带 --yes 且不是 dry-run：直接拒绝
                 self.assertEqual(ma.cmd_withdraw(argparse.Namespace(
@@ -1135,6 +1137,7 @@ class TestCliAndConfig(_Base):
             finally:
                 ma.MineBBS, ma.spin = old_mb, old_spin
                 ma.CONFIG_PATH = old_cfg
+                ma.HISTORY_PATH = old_hist
 
     def test_report_offline_runs_without_network(self):
         with tempfile.TemporaryDirectory() as d:

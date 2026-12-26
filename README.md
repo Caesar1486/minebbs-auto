@@ -85,12 +85,12 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://raw.githubus
 脚本依次做这些事：
 
 1. 检查系统里的 Python 3.6+，没有就通过系统包管理器（apt / dnf / yum / pacman / zypper / apk / xbps / `pkg` / `pkg_add` / `brew` / `winget` / `choco`）装上；
-2. 把最新版的 `minebbs_auto.py`、`config.example.json`、`config.schema.json` 下载到 `~/minebbs-auto`（Windows 为 `%USERPROFILE%\minebbs-auto`），终端里显示旋转图标和已下载百分比，完成后打印文件大小；
+2. 把最新版的 `minebbs_auto.py`、`config.example.json`、`config.schema.json` 下载到 `~/minebbs-auto`（Windows 为 `%USERPROFILE%\minebbs-auto`），终端里只用一行原地刷新进度，形如 `.. / minebbs_auto.py (56% · 82/146K · 51K/s · 剩1s)`，完成后打印 `✓ 文件名（已下载完 · 大小）`；
 3. 运行 `doctor` 做环境自检；
 4. 没有 Cookie 时直接进入向导，已有 Cookie 则跳过；
 5. 自动 `daemon start` 把后台守护进程跑起来，并打印面板和日志的打开命令。
 
-要改安装目录：`curl -fsSL .../install.sh | sh -s -- --dir ~/apps/minebbs-auto`。`--no-run` 只安装不启动，`--no-daemon` 进向导但不自动开守护。Windows 上用环境变量 `MINEBBS_DIR`、`MINEBBS_NO_RUN=1`、`MINEBBS_NO_DAEMON=1`。升级时重跑同一条命令即可，`config.json`、`state.json` 和日志都会保留。
+要改安装目录：`curl -fsSL https://raw.githubusercontent.com/Caesar1486/minebbs-auto/main/install.sh | sh -s -- --dir ~/apps/minebbs-auto`。`--no-run` 只安装不启动，`--no-daemon` 进向导但不自动开守护。Windows 上用环境变量 `MINEBBS_DIR`、`MINEBBS_NO_RUN=1`、`MINEBBS_NO_DAEMON=1`。升级时重跑同一条命令即可，`config.json`、`state.json` 和日志都会保留。
 
 ### 手动下载
 

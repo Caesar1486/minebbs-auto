@@ -2,6 +2,20 @@
 
 格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [2.6.7] - 2026-12-26
+
+### 文档
+
+- 补全工具商店相关函数的注释与文档字符串：`parse_inventory()`、`parse_shop_checkout()`、`_purchase_form_info()`、`_shop_wallet()`、`_form_block_html()`、`_xf_response_success()`、`_xf_response_error()`、`remove_cart_items()`、`_inventory_quantity()`、`do_buy_item()`、`_buy_via_cart()` 补齐参数、返回值、字段格式、解析顺序与关键分支说明；`_norm_title()` 等原先缺少说明的小函数也补充用途。
+- 账户中心 `_load_shop()`、`sections_shop()`、面板 `b` 购买分支和 `cmd_shop()` 补充数据来源、子命令行为、退出码与确认流程说明。
+- `tests/test_v266.py` 补充测试类分组说明，修正个别口语化描述。
+- 注释统一为平实技术表述，去掉口语化措辞；只修改注释与文档字符串，不改变程序逻辑。
+
+### 说明
+
+- 版本号升到 2.6.7，`install.sh` / `install.ps1` 回退标签与文档示例同步更新；配置项不变（112 项）。
+- 全量单测 192 项（`requests` 与 `MINEBBS_HTTP=urllib` 双后端）、5 套 PTY UI 测试、`pyflakes`、`py_compile`、`vermin -t=3.6-`、`sh -n install.sh` 均通过。
+
 ## [2.6.6] - 2026-12-26
 
 ### 修复

@@ -218,6 +218,8 @@ class SimShopClient:
 
 
 class _Base(unittest.TestCase):
+    """统一屏蔽 human_pause 的随机等待，避免测试被停顿拖慢。"""
+
     def setUp(self):
         self._pause = ma.human_pause
         ma.human_pause = lambda *a, **k: None
@@ -227,6 +229,8 @@ class _Base(unittest.TestCase):
 
 
 class TestCheckoutParsingV266(unittest.TestCase):
+    """解析层：付款台条目 / 合计 / 钱包、购买页按钮与限额、背包行与空状态。"""
+
     def test_parse_filled_checkout_real_structure(self):
         c = ma.parse_shop_checkout(CHECKOUT_FILLED)
         self.assertFalse(c["empty"])
@@ -279,13 +283,15 @@ class TestCheckoutParsingV266(unittest.TestCase):
         found, n = ma._inventory_quantity(two, 17, "金粒顶贴卡")
         self.assertTrue(found)
         self.assertEqual(n, 2.0)
-        # 旧夹具：没有行结构的纯链接仍可解析
+        # 没有行结构的旧页面：纯链接仍可解析
         old = ma.parse_inventory('<a href="/tool-shop/17/">金粒顶贴卡</a>'
                                  '<a href="/tool-shop/9/">蓝色高亮卡</a>')
         self.assertEqual([x["id"] for x in old], [17, 9])
 
 
 class TestShopCartBuyV266(_Base):
+    """购买流程：加购 → 付款台结算 → 扣款 / 到货核验 / 失败清理。"""
+
     def test_cart_purchase_success_delivers_and_charges(self):
         cli = SimShopClient(wallet=500)
         r = ma.do_buy_item(cli, copy.deepcopy(ma.DEFAULT_CONFIG), 17, confirm=True)
@@ -404,6 +410,8 @@ class TestShopCartBuyV266(_Base):
 
 
 class TestCartCommandsV266(_Base):
+    """命令行层：shop cart 文本与 JSON、buy 预检、remove_cart_items 与清空。"""
+
     def _run_shop_cmd(self, act, **kw):
         cli = SimShopClient(wallet=500)
         old_cfg, old_cli = ma.load_config, ma.MineBBS

@@ -4,7 +4,9 @@
   "user_agent": "Mozilla/5.0 (Linux; Android 13; WDY-AN00) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Mobile Safari/537.36",
   "random_delay_max": 900,
   "signin": {
-    "reward": 50
+    "reward": 50,
+    "before_midnight": true,
+    "fallback_time": "23:10"
   },
   "bank": {
     "auto_deposit": true,
@@ -21,12 +23,22 @@
       "红包",
       "发红包",
       "抢红包",
-      "金粒红包"
+      "金粒红包",
+      "发金粒",
+      "送金粒",
+      "领金粒",
+      "金粒",
+      "福利"
     ],
     "title_keywords": [
       "红包",
-      "福利"
+      "福利",
+      "金粒",
+      "发金粒",
+      "送金粒",
+      "领金粒"
     ],
+    "search_title_only": true,
     "forum": "water",
     "sources": {
       "whats_new": true,
@@ -35,7 +47,7 @@
     },
     "whats_new_pages": 2,
     "forum_pages_per_scan": 3,
-    "forum_total_pages": 40,
+    "forum_total_pages": 125,
     "max_threads_per_scan": 16,
     "scan_timeout_seconds": 60,
     "recheck_hours": 6,

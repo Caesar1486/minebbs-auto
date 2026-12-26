@@ -2,6 +2,26 @@
 
 格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [2.6.16] - 2026-12-27
+
+### 新增
+
+- 红包搜索关键词从 4 个扩到 9 个：保留「红包、发红包、抢红包、金粒红包」，新增「发金粒、送金粒、领金粒、金粒、福利」；版块与最新回复标题过滤词从 2 个扩到 6 个（新增金粒、发金粒、送金粒、领金粒）。实测通过新词补领到标题为「我回来啦{ 发金粒 }」的旧红包 +49.21 金粒。
+- 新增 `red_packet.search_title_only`（默认 `true`）：`search_threads()` 在 POST `/search/search` 时附带 `c[title_only]=1`，只匹配标题，减少正文噪声并抓全标题带金粒字眼的旧帖；同时去掉搜索 POST 前的固定 `human_pause`，只保留 HTTP 客户端随机间隔。
+- 全量巡检首页没有 `openBonus` 表单时，使用新增的 `thread_last_page_url()` 解析主题分页并补查末页，红包发在回复楼里的多页主题也能领到；普通模式不额外翻页。
+- `migrate_config()` 增加红包配置迁移：仅当 `keywords`、`title_keywords`、`forum_total_pages` 仍等于旧默认值时升级到新默认值（9 词 / 6 词 / 125 页），用户自定义过的值保持不变。
+- 新增零点前兜底签到：`signin.before_midnight`（默认 `true`）与 `signin.fallback_time`（默认 `23:10`）。守护启动时若当天还没签到记录，几秒内自动向首页确认并补签；每天到兜底时刻再核对一次，当天已签只记状态不重复提交；补签成功写入 `last_signin_date` 并在 `history.jsonl` 追加带 `catchup` 标记的记录；`status` 与 `daemon status` 显示兜底签到配置、下次核对时间与上次已签日期。状态新增 `last_signin_date`、`last_signin_ts`、`next_signin_check`。
+
+### 变更
+
+- `red_packet.forum_total_pages` 默认值由 40 调为 125，全量巡检覆盖水区全部历史页；普通巡检仍每轮翻 `forum_pages_per_scan`（默认 3）页并轮转。
+- 配置项从 112 项增至 115 项，`config.example.json`、`config.schema.json`、`docs/配置说明.md` 同步；README、`docs/使用说明.md`、`docs/方案与规范.md`、`CONTRIBUTING.md` 与本报告同步；版本号升到 2.6.16，`install.sh` / `install.ps1` 回退标签同步。
+
+### 测试
+
+- 新增 `tests/test_v2616.py`（15 项）：版本与文档同步、红包默认值及 Schema、旧默认迁移与自定义保留、仅标题搜索参数、全量发现全部关键词使用仅标题检索、末页 URL 提取、全量巡检末页补查领取、末页无表单记已检查；签到兜底配置与 Schema、兜底时间计算、守护启动排期、补签成功记录、已签跳过、`run_daily` 写入签到状态与下次核对、文档同步。
+- 全量单测 266 项（`requests` 与 `MINEBBS_HTTP=urllib` 双后端，14 个测试文件）、11 套离线 PTY UI 测试、`pyflakes`、`compileall`、`vermin -t=3.6-`、`sh -n install.sh` 通过。
+
 ## [2.6.15] - 2026-12-26
 
 ### 修复

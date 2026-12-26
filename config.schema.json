@@ -36,6 +36,17 @@
           "minimum": 0,
           "description": "签到一次奖励的金粒数，只用于界面回执显示",
           "default": 50
+        },
+        "before_midnight": {
+          "type": "boolean",
+          "description": "零点前兜底签到：守护启动或到点发现当天未签时自动补签",
+          "default": true
+        },
+        "fallback_time": {
+          "type": "string",
+          "pattern": "^([01]?\\d|2[0-3]):[0-5]\\d$",
+          "description": "每天兜底检查时刻（HH:MM），到点未签则自动补签",
+          "default": "23:10"
         }
       }
     },
@@ -107,7 +118,12 @@
             "红包",
             "发红包",
             "抢红包",
-            "金粒红包"
+            "金粒红包",
+            "发金粒",
+            "送金粒",
+            "领金粒",
+            "金粒",
+            "福利"
           ]
         },
         "title_keywords": {
@@ -120,8 +136,17 @@
           "description": "版块 / 最新回复列表的标题过滤词",
           "default": [
             "红包",
-            "福利"
+            "福利",
+            "金粒",
+            "发金粒",
+            "送金粒",
+            "领金粒"
           ]
+        },
+        "search_title_only": {
+          "type": "boolean",
+          "description": "站内关键词搜索只匹配标题（c[title_only]=1），减少正文噪声，抓全标题带「发金粒 / 送金粒 / 领金粒」等字眼的旧帖",
+          "default": true
         },
         "forum": {
           "type": "string",
@@ -169,7 +194,7 @@
           "minimum": 1,
           "maximum": 500,
           "description": "水区列表游标回绕的总页数",
-          "default": 40
+          "default": 125
         },
         "max_threads_per_scan": {
           "type": "integer",

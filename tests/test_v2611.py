@@ -6,7 +6,7 @@
 1. 主程序、安装脚本回退标签、README 与更新日志的版本号一致；
 2. DEFAULT_STATE 包含运行中读写的全部顶层字段，transfer_today 含三个子字段；
 3. load_state 对旧状态文件做递归合并，补齐缺失字段并保留已有值；
-4. DEFAULT_CONFIG 与 config.example.json 叶子项一致，共 112 项；
+4. DEFAULT_CONFIG 与 config.example.json 叶子项一致，共 115 项；
 5. 已删除的 GREY / bold / count_up / UPDATE_MIRROR 不再定义或引用；
 6. 所有顶层函数与类都有说明性文档字符串；
 7. 当前文档不含旧符号名，版本引用与贡献指南的测试数量已同步。
@@ -48,19 +48,20 @@ def _leaf_count(data, prefix=""):
 
 class VersionSyncTest(unittest.TestCase):
     def test_version_and_install_fallbacks(self):
-        self.assertEqual(ma.VERSION, "2.6.15")
-        self.assertIn('MIRROR_TAG_FALLBACK="v2.6.15"', _read("install.sh"))
-        self.assertIn('$MirrorTagFallback = "v2.6.15"', _read("install.ps1"))
-        self.assertIn("@v2.6.15/install.sh", _read("README.md"))
-        self.assertIn("@v2.6.15/install.ps1", _read("docs/使用说明.md"))
-        self.assertIn("## [2.6.15]", _read("CHANGELOG.md"))
-        self.assertIn("# MineBBS 金粒管家 · 方案与规范（v2.6.15）", _read("docs/方案与规范.md"))
+        self.assertEqual(ma.VERSION, "2.6.16")
+        self.assertIn('MIRROR_TAG_FALLBACK="v2.6.16"', _read("install.sh"))
+        self.assertIn('$MirrorTagFallback = "v2.6.16"', _read("install.ps1"))
+        self.assertIn("@v2.6.16/install.sh", _read("README.md"))
+        self.assertIn("@v2.6.16/install.ps1", _read("docs/使用说明.md"))
+        self.assertIn("## [2.6.16]", _read("CHANGELOG.md"))
+        self.assertIn("# MineBBS 金粒管家 · 方案与规范（v2.6.16）", _read("docs/方案与规范.md"))
 
 
 class StateDefaultsTest(unittest.TestCase):
     def test_default_state_covers_runtime_fields(self):
         expected = {
             "next_daily", "next_scan", "last_daily", "last_daily_date",
+            "last_signin_date", "last_signin_ts", "next_signin_check",
             "last_scan", "water_dates", "water_last", "water_used",
             "online_last", "online_next", "online_beats", "online_cursor",
             "red_checked", "red_claimed", "red_queue", "search_cursor", "forum_cursor",
@@ -102,11 +103,11 @@ class StateDefaultsTest(unittest.TestCase):
 
 
 class CleanupConsistencyTest(unittest.TestCase):
-    def test_config_leaf_count_is_112(self):
+    def test_config_leaf_count_is_115(self):
         example = json.loads(_read("config.example.json"))
         example.pop("$schema", None)
         self.assertEqual(_leaf_count(example), _leaf_count(ma.DEFAULT_CONFIG))
-        self.assertEqual(len(_leaf_count(example)), 112)
+        self.assertEqual(len(_leaf_count(example)), 115)
         self.assertEqual(example, ma.DEFAULT_CONFIG)
 
     def test_removed_dead_symbols_are_absent(self):
@@ -146,11 +147,11 @@ class CleanupConsistencyTest(unittest.TestCase):
         ):
             self.assertNotIn(old, plan)
         contrib = _read("CONTRIBUTING.md")
-        self.assertIn("251 项", contrib)
+        self.assertIn("266 项", contrib)
         for doc in ("README.md", "docs/使用说明.md"):
             self.assertNotIn("v2.6.10", _read(doc))
         report = _read("docs/测试报告.md")
-        self.assertIn("v2.6.15", report)
+        self.assertIn("v2.6.16", report)
 
 
 if __name__ == "__main__":

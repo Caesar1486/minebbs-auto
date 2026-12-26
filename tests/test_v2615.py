@@ -3,7 +3,7 @@
 """v2.6.15 单元测试：红包全搜索分页、持久候选队列与多表单领取。
 
 覆盖：
-1. 版本号、安装回退标签、文档与更新日志同步到 2.6.15；
+1. 版本号、安装回退标签、文档与更新日志同步到当前版本 2.6.16；
 2. find_bonus_forms 解析同帖多个 openBonus 表单；
 3. parse_thread_links 兼容真实 data-tp-primary 标题锚点、嵌套标签与关键词过滤；
 4. search_threads 翻完搜索结果分页并按 URL 去重；
@@ -66,14 +66,14 @@ class FakeClient:
 
 class V2615Tests(unittest.TestCase):
     def test_version_and_docs_synced(self):
-        self.assertEqual(ma.VERSION, "2.6.15")
-        self.assertIn('MIRROR_TAG_FALLBACK="v2.6.15"', _read("install.sh"))
-        self.assertIn('$MirrorTagFallback = "v2.6.15"', _read("install.ps1"))
-        self.assertIn("@v2.6.15/install.sh", _read("README.md"))
-        self.assertIn("@v2.6.15/install.ps1", _read("docs/使用说明.md"))
-        self.assertIn("## [2.6.15]", _read("CHANGELOG.md"))
-        self.assertIn("# MineBBS 金粒管家 · 方案与规范（v2.6.15）", _read("docs/方案与规范.md"))
-        self.assertIn("v2.6.15", _read("docs/测试报告.md"))
+        self.assertEqual(ma.VERSION, "2.6.16")
+        self.assertIn('MIRROR_TAG_FALLBACK="v2.6.16"', _read("install.sh"))
+        self.assertIn('$MirrorTagFallback = "v2.6.16"', _read("install.ps1"))
+        self.assertIn("@v2.6.16/install.sh", _read("README.md"))
+        self.assertIn("@v2.6.16/install.ps1", _read("docs/使用说明.md"))
+        self.assertIn("## [2.6.16]", _read("CHANGELOG.md"))
+        self.assertIn("# MineBBS 金粒管家 · 方案与规范（v2.6.16）", _read("docs/方案与规范.md"))
+        self.assertIn("v2.6.16", _read("docs/测试报告.md"))
 
     def test_find_bonus_forms_multiple(self):
         forms = ma.find_bonus_forms(BONUS_TWO)
@@ -174,9 +174,10 @@ class V2615Tests(unittest.TestCase):
             ma.human_pause = old_pause
         self.assertEqual(st["search_cursor"], 2)
         self.assertEqual(st["forum_cursor"], 2)
-        self.assertEqual(len(cli.posts), 4)
-        self.assertEqual({p[1]["keywords"] for p in cli.posts},
-                         set(ma.DEFAULT_CONFIG["red_packet"]["keywords"]))
+        kw_list = ma.DEFAULT_CONFIG["red_packet"]["keywords"]
+        self.assertEqual(len(cli.posts), len(kw_list))
+        self.assertEqual({p[1]["keywords"] for p in cli.posts}, set(kw_list))
+        self.assertTrue(all(p[1].get("c[title_only]") == "1" for p in cli.posts))
         # 四个关键词返回相同 URL s.1，去重后为 1 个；再加 whats_new 1 个、forum 3 个
         for key in ("w.1", "s.1", "f.1", "f.2", "f.3"):
             self.assertTrue(any(u.endswith("/threads/%s/" % key) for u in cands), key)

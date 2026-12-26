@@ -87,7 +87,7 @@ import urllib.parse
 import urllib.request
 from datetime import datetime, timedelta
 
-VERSION = "2.6.15"
+VERSION = "2.6.16"
 BASE = "https://www.minebbs.com"
 
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -393,7 +393,9 @@ DEFAULT_CONFIG = {
 
     # ── 每日签到 ──────────────────────────────────────────────────────
     "signin": {
-        "reward": 50,           # 签到一次奖励的金粒数，只用于界面回执显示
+        "reward": 50,               # 签到一次奖励的金粒数，只用于界面回执显示
+        "before_midnight": True,    # 零点前兜底：守护启动或到点发现当天未签就自动补签
+        "fallback_time": "23:10",   # 每天兜底检查时刻（HH:MM）；到点仍未签则自动补签
     },
 
     # ── 银行 ──────────────────────────────────────────────────────────
@@ -410,8 +412,9 @@ DEFAULT_CONFIG = {
     # ── 红包巡检 ──────────────────────────────────────────────────────
     "red_packet": {
         "enabled": True,
-        "keywords": ["红包", "发红包", "抢红包", "金粒红包"],  # 站内搜索关键词，每轮换一个
-        "title_keywords": ["红包", "福利"],                  # 版块 / 最新回复列表的标题过滤词
+        "keywords": ["红包", "发红包", "抢红包", "金粒红包", "发金粒", "送金粒", "领金粒", "金粒", "福利"],  # 站内搜索关键词，每轮换一个
+        "title_keywords": ["红包", "福利", "金粒", "发金粒", "送金粒", "领金粒"],  # 版块 / 最新回复列表的标题过滤词
+        "search_title_only": True,     # 站内搜索只匹配标题，减少正文噪声并抓全标题带红包字眼的旧帖
         "forum": "water",              # 水区版块 slug（版块链接里的 /forums/<slug>/）
         "sources": {                   # 三路发现开关，嫌慢可以只留一路
             "whats_new": True,         # 全站「最新回复」列表
@@ -420,7 +423,7 @@ DEFAULT_CONFIG = {
         },
         "whats_new_pages": 2,          # 每轮翻最新回复的页数
         "forum_pages_per_scan": 3,     # 每轮翻水区列表的页数
-        "forum_total_pages": 40,       # 水区列表游标回绕的总页数
+        "forum_total_pages": 125,      # 水区列表游标回绕的总页数（覆盖水区全部历史页）
         "max_threads_per_scan": 16,    # 每轮最多进入检查的帖子数
         "scan_timeout_seconds": 60,    # 单轮巡检最长秒数，到点收工（0 = 不限）
         "recheck_hours": 6,            # 同一帖多久之后才重新检查（小时）
@@ -575,6 +578,8 @@ CONFIG_NOTES = {
     "user_agent": "请求头里的 User-Agent，默认是安卓 Chrome",
     "random_delay_max": "run --jitter 先随机等 0~N 秒再开始（0 = 不等）",
     "signin.reward": "签到一次奖励的金粒数，只用于界面回执显示",
+    "signin.before_midnight": "零点前兜底签到：守护启动或到点发现当天未签时自动补签",
+    "signin.fallback_time": "每天兜底检查时刻（HH:MM），到点未签则自动补签",
     "bank.auto_deposit": "每日任务 / 红包巡检 / 面板刷新时是否自动把钱包闲钱存进银行（开 / 关）",
     "bank.deposit_reserve": "存银行时钱包保留的零钱，0 = 整数全存",
     "bank.page_path": "银行页面路径",
@@ -585,13 +590,14 @@ CONFIG_NOTES = {
     "red_packet.enabled": "红包巡检总开关（开 / 关）",
     "red_packet.keywords": "站内搜索关键词列表，每轮换一个",
     "red_packet.title_keywords": "版块 / 最新回复列表的标题过滤词",
+    "red_packet.search_title_only": "站内搜索只匹配标题（c[title_only]=1）",
     "red_packet.forum": "轮转的水区版块 slug（链接里的 /forums/<slug>/）",
     "red_packet.sources.whats_new": "从全站「最新回复」列表找红包帖",
     "red_packet.sources.search": "用站内关键词搜索找红包帖",
     "red_packet.sources.forum_pages": "翻水区版块历史页找旧红包帖",
     "red_packet.whats_new_pages": "每轮翻最新回复的页数",
     "red_packet.forum_pages_per_scan": "每轮翻水区列表的页数（在总页数范围内轮转）",
-    "red_packet.forum_total_pages": "水区列表游标回绕的总页数",
+    "red_packet.forum_total_pages": "水区列表游标回绕的总页数（默认 125 覆盖水区全部历史页）",
     "red_packet.max_threads_per_scan": "每轮最多进入检查几个帖子",
     "red_packet.scan_timeout_seconds": "单轮巡检最长多少秒，到点自动收工并提示本轮没找到红包（0 = 不限）",
     "red_packet.recheck_hours": "同一帖多久之后才重新检查（小时）",
@@ -740,6 +746,17 @@ def migrate_config(data):
         for k in ("auto_deposit", "deposit_reserve"):
             if k in data:
                 bank.setdefault(k, data.pop(k))
+    # v2.6.16 起默认搜索词与标题词扩围；只迁移仍保持旧默认值的配置，
+    # 用户自己改过的关键词原样保留。
+    rp = data.get("red_packet")
+    if isinstance(rp, dict):
+        if rp.get("keywords") == ["红包", "发红包", "抢红包", "金粒红包"]:
+            rp["keywords"] = ["红包", "发红包", "抢红包", "金粒红包",
+                              "发金粒", "送金粒", "领金粒", "金粒", "福利"]
+        if rp.get("title_keywords") == ["红包", "福利"]:
+            rp["title_keywords"] = ["红包", "福利", "金粒", "发金粒", "送金粒", "领金粒"]
+        if rp.get("forum_total_pages") == 40:
+            rp["forum_total_pages"] = 125
     return data
 
 DEFAULT_STATE = {
@@ -747,6 +764,9 @@ DEFAULT_STATE = {
     "next_scan": 0,
     "last_daily": 0,
     "last_daily_date": "",
+    "last_signin_date": "",
+    "last_signin_ts": 0,
+    "next_signin_check": 0,
     "last_scan": 0,
     "water_dates": [],
     "water_last": 0,
@@ -4710,11 +4730,13 @@ def parse_thread_links(html, keywords=None):
     return out
 
 
-def search_threads(client, keyword, max_pages=20, deadline=None):
+def search_threads(client, keyword, max_pages=20, deadline=None, title_only=False):
     """用站内搜索接口按关键词检索主题，翻完可用分页后返回 URL 列表。
 
     过程：读取搜索页表单 token → POST /search/search 拿第一页与搜索 ID →
     按页面导航继续请求 /search/<id>/?page=N&q=...，最多 max_pages 页。
+    title_only=True 时附带 c[title_only]=1，只匹配标题，减少正文噪声并
+    检出标题含「发金粒 / 送金粒 / 领金粒」但正文不含原有关键词的旧帖。
     搜索词按相关性排序，每页可能有多条链接指向同一主题，按 URL 去重。
     deadline 为 time.time() 时间戳时到点停止继续翻页，返回已有结果；
     WAF 抛 WafBlocked。
@@ -4725,8 +4747,10 @@ def search_threads(client, keyword, max_pages=20, deadline=None):
     m = re.search(r'name="_xfToken"\s+value="([^"]+)"', html)
     if not m:
         return []
-    human_pause(1.0, 2.6)
-    st, html = client.post("/search/search", {"keywords": keyword, "_xfToken": m.group(1)},
+    data = {"keywords": keyword, "_xfToken": m.group(1)}
+    if title_only:
+        data["c[title_only]"] = "1"
+    st, html = client.post("/search/search", data,
                            headers={"Referer": BASE + "/search/"})
     if is_waf(st, html):
         raise WafBlocked()
@@ -4809,6 +4833,7 @@ def discover_red_threads(client, cfg, state=None, deadline=None, full=False):
     rp = cfg.get("red_packet", {})
     kws = list(rp.get("keywords") or ["红包"])
     title_kws = list(rp.get("title_keywords") or ["红包"])
+    title_only = bool(rp.get("search_title_only", True))
     src = rp.get("sources") or {}
     forum = str(rp.get("forum") or "water")
     cands = {}
@@ -4842,7 +4867,7 @@ def discover_red_threads(client, cfg, state=None, deadline=None, full=False):
             if late():
                 break
             try:
-                for u in search_threads(client, kw, deadline=deadline):
+                for u in search_threads(client, kw, deadline=deadline, title_only=title_only):
                     cands.setdefault(u, "")
                     if late():
                         break
@@ -4853,7 +4878,7 @@ def discover_red_threads(client, cfg, state=None, deadline=None, full=False):
 
     # 3) 水区历史页：很早发但没领完的红包也能翻出来
     if src.get("forum_pages", True) and not late():
-        total = max(1, int(rp.get("forum_total_pages", 40) or 40))
+        total = max(1, int(rp.get("forum_total_pages", 125) or 125))
         if full:
             pages = list(range(1, total + 1))
         else:
@@ -4897,6 +4922,26 @@ def claim_red_packet(client, claim, thread_url, message):
         return False, 0.0
     amt = round(w1 - w0, 2)
     return (amt > 0), max(amt, 0.0)
+
+
+def thread_last_page_url(url, html):
+    """从主题页的分页链接里取最大页码，返回该主题最后一页的 URL。
+
+    页面没有分页链接时返回 None；用于全量巡检在首页没发现 openBonus
+    表单时补查末页，避免红包发在回复楼里的帖子被漏掉。
+    """
+    path = urllib.parse.urlparse(url).path.rstrip('/')
+    if not path:
+        return None
+    pages = []
+    for m in re.finditer(re.escape(path) + r'/page-(\d+)', html or ""):
+        try:
+            pages.append(int(m.group(1)))
+        except ValueError:
+            pass
+    if not pages:
+        return None
+    return url.rstrip('/') + '/page-%d' % max(pages)
 
 
 def _thread_title(html):
@@ -5015,6 +5060,21 @@ def scan_red_packets(client, cfg, state, limit=None, on_msg=None, full=False):
                 queue.append(cand)
                 continue
             forms = find_bonus_forms(html)
+            claim_page = url
+            if not forms and full:
+                # 全量模式：首页没有表单时补查主题末页（2 页及以上），
+                # 红包发在回复楼里的帖子也能捡到。
+                last_url = thread_last_page_url(url, html)
+                if last_url:
+                    st2, html2 = client.get(last_url)
+                    if is_waf(st2, html2):
+                        raise WafBlocked()
+                    if st2 == 200:
+                        forms2 = find_bonus_forms(html2)
+                        if forms2:
+                            forms = forms2
+                            claim_page = last_url
+                            html = html2
             title = _thread_title(html) or cand.get("title") or url
             if not forms:
                 # 正常打开、确实没有可领表单，才记进「已检查」避免重复翻
@@ -5028,7 +5088,7 @@ def scan_red_packets(client, cfg, state, limit=None, on_msg=None, full=False):
                     aborted = True
                     break
                 try:
-                    ok, amt = claim_red_packet(client, claim, url, random.choice(msgs))
+                    ok, amt = claim_red_packet(client, claim, claim_page, random.choice(msgs))
                 except WafBlocked:
                     raise
                 except Exception as e:  # noqa
@@ -5038,11 +5098,11 @@ def scan_red_packets(client, cfg, state, limit=None, on_msg=None, full=False):
                     aborted = True
                     break
                 if ok:
-                    item = {"url": url, "title": title, "amount": amt}
+                    item = {"url": claim_page, "title": title, "amount": amt}
                     res["claimed"].append(item)
                     res["earned"] = round(res["earned"] + amt, 2)
                     state.setdefault("red_claimed", []).append(
-                        {"ts": int(time.time()), "url": url, "title": title, "amount": amt})
+                        {"ts": int(time.time()), "url": claim_page, "title": title, "amount": amt})
                     state["red_claimed"] = state["red_claimed"][-claimed_keep:]
                     if on_msg:
                         on_msg(f"领到 {amt:,.2f} 金粒 · {title[:18]}")
@@ -5358,6 +5418,9 @@ def run_daily(cfg, state, emit=None, want_scan=True, want_water=True):
         rep["signed"] = bool(did)
         rep["sign_earned"] = sign_reward if did else 0.0
         emit(f"签到成功 +{sign_reward:g} 金粒" if did else "今日已签到")
+    state["last_signin_date"] = rep["date"]
+    state["last_signin_ts"] = int(time.time())
+    state["next_signin_check"] = next_signin_check_ts(cfg)
 
     if want_scan and cfg.get("red_packet", {}).get("enabled", True):
         human_pause(1.0, 3.0)
@@ -8934,7 +8997,9 @@ def daemon_status():
         "pid": pid if running else None,
         "next_daily": st.get("next_daily"),
         "next_scan": st.get("next_scan"),
+        "next_signin_check": st.get("next_signin_check"),
         "last_daily": st.get("last_daily"),
+        "last_signin_date": st.get("last_signin_date") or "",
         "last_error": st.get("last_error") or "",
     }
 
@@ -8995,6 +9060,87 @@ def next_daily_ts(cfg, base=None):
     return target.timestamp()
 
 
+def next_signin_check_ts(cfg, base=None):
+    """下一次零点前兜底签到检查的时间戳。
+
+    signin.before_midnight 关闭时返回 0。fallback_time 默认 23:10，解析失败
+    时按默认值处理，最晚截到 23:55；今天该时刻还没到就排今天，过了排明天。
+    """
+    sg = cfg.get("signin") or {}
+    if not sg.get("before_midnight", True):
+        return 0
+    raw = normalize_hhmm(sg.get("fallback_time", "23:10")) or "23:10"
+    mins = min(_min_of(raw), 23 * 60 + 55)
+    now = base or datetime.now()
+    target = now.replace(hour=mins // 60, minute=mins % 60,
+                         second=random.randint(0, 59), microsecond=0)
+    if target <= now:
+        target += timedelta(days=1)
+    return target.timestamp()
+
+
+def prepare_signin_check(cfg, state, now=None):
+    """守护启动时安排兜底签到：今天还没记录就尽快补签，否则排下一个兜底时刻。
+
+    只看 state 里的 last_signin_date，真正的签到状态由 run_signin_catchup
+    请求首页确认；before_midnight 关闭时把 next_signin_check 置 0。
+    """
+    now = time.time() if now is None else float(now)
+    sg = cfg.get("signin") or {}
+    if not sg.get("before_midnight", True):
+        state["next_signin_check"] = 0
+        return 0
+    today = time.strftime("%Y-%m-%d", time.localtime(now))
+    nxt = float(state.get("next_signin_check") or 0)
+    if state.get("last_signin_date") != today:
+        state["next_signin_check"] = now + random.randint(3, 8)
+    elif not nxt or nxt < now - 60:
+        state["next_signin_check"] = next_signin_check_ts(
+            cfg, base=datetime.fromtimestamp(now))
+    return state["next_signin_check"]
+
+
+def run_signin_catchup(cfg, state, emit=None):
+    """零点前兜底签到：当天还没签就补签一次。
+
+    守护进程启动时若今天没有签到记录会立即调用，每天 fallback_time 再核对
+    一次。以首页「今日签到已完成」为准：已签只记状态；未签提交签到表单并
+    把结果写入 last_signin_date / last_signin_ts，同时在历史记录里追加一条
+    带 catchup 标记的签到记录。WAF 与登录态异常原样上抛给调用方退避。
+    """
+    emit = emit or (lambda s: None)
+    today = time.strftime("%Y-%m-%d")
+    reward = float((cfg.get("signin") or {}).get("reward", 50) or 0)
+    client = MineBBS(cfg)
+    html, snap = fetch_home(client)
+    now = int(time.time())
+    if snap.get("signed"):
+        state["last_signin_date"] = today
+        state["last_signin_ts"] = now
+        emit("兜底签到：今日已签到")
+        client.sync_cookies()
+        return {"checked": True, "already": True, "signed": False,
+                "earned": 0.0, "wallet": snap.get("wallet"),
+                "sign_count": snap.get("sign_count")}
+    did, snap = do_signin(client, html, snap)
+    state["last_signin_date"] = today
+    state["last_signin_ts"] = now
+    client.sync_cookies()
+    if did:
+        append_history({
+            "ts": now, "date": today, "signed": True, "red_earned": 0.0,
+            "deposited": 0.0, "deposit_after": None, "water": False,
+            "vip_renewed": False, "transferred": False, "catchup": True,
+        })
+        emit(f"零点前补签成功 +{reward:g} 金粒 · 钱包 {fmt_money(snap.get('wallet'))}")
+        return {"checked": True, "already": False, "signed": True,
+                "earned": reward, "wallet": snap.get("wallet"),
+                "sign_count": snap.get("sign_count")}
+    return {"checked": True, "already": True, "signed": False,
+            "earned": 0.0, "wallet": snap.get("wallet"),
+            "sign_count": snap.get("sign_count")}
+
+
 def next_scan_ts(cfg, base=None):
     """下一次红包巡检时间：现在 + scan_min~scan_max 分钟随机。
 
@@ -9047,9 +9193,12 @@ def daemon_run():
 
     启动阶段：
         检查是否已有存活实例，写入 daemon.pid，清理遗留的 daemon.stop，
-        加载配置与状态；缺少或已过期的 next_daily / next_scan 按配置重排。
+        加载配置与状态；缺少或已过期的 next_daily / next_scan 按配置重排；
+        通过 prepare_signin_check 安排零点前兜底签到：今天还没签到记录就
+        几秒内补签一次，否则排到下一个 fallback_time。
     循环阶段：
         每 tick_seconds 秒比较一次时间戳：到 next_daily 执行每日流程，到
+        next_signin_check 核对并补签（当天已签跳过网络请求），到
         next_scan 巡检红包，并按 online 配置发送在线心跳。
     异常处理：
         WAF、登录态失效与普通异常分别记录日志并写入 state.last_error，按
@@ -9077,8 +9226,11 @@ def daemon_run():
         fmin = max(0, int(_d_get(cfg, "first_scan_min_sec", 25)))
         fmax = max(fmin, int(_d_get(cfg, "first_scan_max_sec", 90)))
         state["next_scan"] = now + random.randint(fmin, fmax)
+    prepare_signin_check(cfg, state, now=now)
     save_state(state)
     daemon_log(f"守护进程启动 pid={os.getpid()} · 下次每日 {fmt_ts(state['next_daily'])}")
+    if state.get("next_signin_check"):
+        daemon_log(f"零点前兜底签到已开启 · 下次核对 {fmt_ts(state['next_signin_check'])}")
     if (cfg.get("online") or {}).get("enabled", True):
         daemon_log("在线挂机已开启 · " + online_window(cfg, now)["reason"])
     try:
@@ -9100,10 +9252,33 @@ def daemon_run():
                         )
                         state["next_daily"] = next_daily_ts(cfg)
                         state["next_scan"] = next_scan_ts(cfg)
+                        state["next_signin_check"] = next_signin_check_ts(cfg)
                         state["last_error"] = ""
                     except Exception:
                         state["next_daily"] = time.time() + 60 * float(_d_get(cfg, "retry_daily_minutes", 60))
                         raise
+                elif now >= float(state.get("next_signin_check") or 0):
+                    today = time.strftime("%Y-%m-%d")
+                    if state.get("last_signin_date") == today:
+                        daemon_log("兜底签到：今日已签，跳过")
+                        state["next_signin_check"] = next_signin_check_ts(cfg)
+                    else:
+                        try:
+                            rs = run_signin_catchup(cfg, state, emit=daemon_log)
+                            daemon_log(
+                                "兜底签到完成：%s · 累计 %s 次 · 钱包 %s" % (
+                                    "补签 +%g" % rs.get("earned", 0) if rs.get("signed") else "今日已签",
+                                    rs.get("sign_count", "?"), fmt_money(rs.get("wallet"))))
+                            state["next_signin_check"] = next_signin_check_ts(cfg)
+                            state["last_error"] = ""
+                        except WafBlocked:
+                            raise
+                        except NotLoggedIn:
+                            raise
+                        except Exception as e:  # noqa
+                            state["next_signin_check"] = time.time() + 10 * 60
+                            daemon_log("兜底签到出错：" + str(e)[:80])
+                            raise
                 elif now >= float(state.get("next_scan") or 0) and cfg.get("red_packet", {}).get("enabled", True):
                     try:
                         client = MineBBS(cfg)
@@ -9168,6 +9343,7 @@ def daemon_run():
                 state["last_error"] = "waf：Cookie 里的 sl_* 过期"
                 state["next_daily"] = time.time() + 60 * mins
                 state["next_scan"] = time.time() + 60 * mins
+                state["next_signin_check"] = time.time() + 60 * mins
                 state["online_next"] = time.time() + 60 * mins
                 save_state(state)
             except NotLoggedIn:
@@ -9176,6 +9352,7 @@ def daemon_run():
                 state["last_error"] = "login：Cookie 失效"
                 state["next_daily"] = time.time() + 60 * mins
                 state["next_scan"] = time.time() + 60 * mins
+                state["next_signin_check"] = time.time() + 60 * mins
                 state["online_next"] = time.time() + 60 * mins
                 save_state(state)
             except Exception as e:  # noqa
@@ -10585,6 +10762,13 @@ def cmd_status(args):
         state = load_state()
         ds = daemon_status()
         say("守护进程：" + (f"运行中（pid {ds['pid']}，下次 {fmt_ts(ds['next_daily'])}）" if ds["running"] else "未运行"))
+        sg_cfg = cfg.get("signin") or {}
+        if sg_cfg.get("before_midnight", True):
+            say(f"兜底签到：每日 {normalize_hhmm(sg_cfg.get('fallback_time', '23:10')) or '23:10'} 核对"
+                + (f" · 下次 {fmt_ts(state.get('next_signin_check'))}" if ds["running"] and state.get("next_signin_check") else "")
+                + (f" · 上次已签 {state.get('last_signin_date')}" if state.get("last_signin_date") else ""))
+        else:
+            say("兜底签到：未开启")
         on_cfg = cfg.get("online") or {}
         if on_cfg.get("enabled", True):
             win = online_window(cfg)
@@ -10689,6 +10873,10 @@ def cmd_daemon(args):
     say("守护进程：" + (f"运行中 pid {ds['pid']}" if ds["running"] else "未运行"))
     say(f"下次每日任务  {fmt_ts(ds['next_daily'])}")
     say(f"下次红包巡检  {fmt_ts(ds['next_scan'])}")
+    _cfg = load_config()
+    if (_cfg.get("signin") or {}).get("before_midnight", True):
+        say(f"兜底签到     每日 {normalize_hhmm((_cfg.get('signin') or {}).get('fallback_time', '23:10')) or '23:10'}"
+            f" · 下次 {fmt_ts(ds.get('next_signin_check'))} · 上次已签 {ds.get('last_signin_date') or '未记录'}")
     say(f"上次每日任务  {fmt_ts(ds['last_daily'])}")
     if (load_config().get("online") or {}).get("enabled", True):
         st = load_state()

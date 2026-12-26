@@ -19,7 +19,7 @@ $RelBase = "https://github.com/$Repo/releases/latest/download"
 # jsDelivr 多节点兜底。具体版本标签在检查完 Python 后解析：优先取 jsDelivr
 # 元数据里的最新版本（精确标签 @vX.Y.Z），取不到才用兜底版本。
 $MirrorTagFallback = "v2.6.2"
-$MirrorHosts = @("cdn.jsdelivr.net", "gcore.jsdelivr.net", "fastly.jsdelivr.net", "testingcf.jsdelivr.net")
+$MirrorHosts = @("fastly.jsdelivr.net", "testingcf.jsdelivr.net", "gcore.jsdelivr.net", "cdn.jsdelivr.net")
 $MirrorBases = @()
 $Files = @("minebbs_auto.py", "config.example.json", "config.schema.json")
 
@@ -101,9 +101,8 @@ foreach ($f in $Files) {
     $dest = Join-Path $Dir $f
     $tmp = "$dest.download"
     $got = $false
-    $bases = @()
+    $bases = @($MirrorBases)
     if (-not $GithubBroken) { $bases += @($RelBase, $RawBase) }
-    $bases += $MirrorBases
     foreach ($base in $bases) {
         Write-Host "  正在下载 $f …"
         try {

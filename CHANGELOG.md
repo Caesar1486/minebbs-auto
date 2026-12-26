@@ -14,7 +14,7 @@
 ### 修复
 
 - `install.sh` 在 curl / wget 请求失败后仍会继续运行 Python 兜底，导致不可达的 GitHub 地址叠加 `curl 45s + Python 20s` 超时；现在系统有 curl 或 wget 时不再进入 Python 兜底，单次连接超时降到 4–5 秒，并在获取文件大小阶段显示 `正在连接…` 旋转提示。GitHub Release 与 raw 都失败后，后续文件直接走 jsDelivr 镜像，不再为每个文件重复等待。
-- `install.ps1` 在 GitHub 地址失败后跳过后续 GitHub 尝试，改为直接走 jsDelivr 镜像；下载前打印当前文件名。
+- `install.ps1` 同样优先 jsDelivr 镜像（fastly → testingcf → gcore → cdn），全部失败再试 GitHub；下载前打印当前文件名。
 - `install.sh` / `install.ps1` 解析镜像版本时，取 jsDelivr 元数据与脚本内置当前版本中的较高者，避免新版本发布初期元数据未刷新时装回旧版。
 
 ### 测试

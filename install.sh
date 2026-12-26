@@ -26,7 +26,7 @@ REL_BASE="https://github.com/$REPO/releases/latest/download"
 # jsDelivr 多节点兜底。具体版本标签在检查完 Python 后解析：优先取 jsDelivr
 # 元数据里的最新版本（精确标签 @vX.Y.Z，各节点内容一致），取不到才用兜底版本。
 MIRROR_TAG_FALLBACK="v2.6.2"
-MIRROR_HOSTS="cdn.jsdelivr.net gcore.jsdelivr.net fastly.jsdelivr.net testingcf.jsdelivr.net"
+MIRROR_HOSTS="fastly.jsdelivr.net testingcf.jsdelivr.net gcore.jsdelivr.net cdn.jsdelivr.net"
 MIRROR_BASES=""
 FILES="minebbs_auto.py config.example.json config.schema.json"
 
@@ -206,7 +206,12 @@ ok "Python $("$PY" -c 'import platform; print(platform.python_version())')（$PY
 # ---------------------------------------------------------------------------
 fetch() {  # fetch URL DEST
     if command -v curl >/dev/null 2>&1; then
-        curl -fsSL --connect-timeout 4 --max-time 30 --retry 1 --retry-delay 1 -o "$2" "$1" 2>/dev/null && return 0
+        case "$1" in
+            *github*)  # GitHub 不通时不要在单个地址上等太久，失败后很快走镜像
+                curl -fsSL --connect-timeout 3 --max-time 8 -o "$2" "$1" 2>/dev/null && return 0 ;;
+            *)
+                curl -fsSL --connect-timeout 4 --max-time 30 --retry 1 --retry-delay 1 -o "$2" "$1" 2>/dev/null && return 0 ;;
+        esac
         return 1
     fi
     if command -v wget >/dev/null 2>&1; then
@@ -475,10 +480,23 @@ step "下载程序到 $DIR"
 COLS=$(term_cols)
 mkdir -p "$DIR" || die "创建目录失败：$DIR"
 GITHUB_BROKEN=0
+PREFERRED_BASE=""
 for f in $FILES; do
     tmp="$DIR/.$f.download"
     fetched=0
-    if [ "$GITHUB_BROKEN" != "1" ]; then
+    # 优先走 jsDelivr 精确版本镜像（移动网络访问 GitHub 经常超时），
+    # 第一个成功的节点会记下来，后面的文件直接复用；全部镜像失败再试 GitHub。
+    # 循环变量不能叫 base：draw_bar() 里也有同名宽度变量，会把它覆盖成数字
+    for src_base in $PREFERRED_BASE $MIRROR_BASES; do
+        [ -n "$src_base" ] || continue
+        if fetch_show "$src_base/$f" "$tmp" "$f"; then
+            mv -f "$tmp" "$DIR/$f"
+            PREFERRED_BASE="$src_base"
+            fetched=1
+            break
+        fi
+    done
+    if [ "$fetched" != "1" ] && [ "$GITHUB_BROKEN" != "1" ]; then
         if fetch_show "$REL_BASE/$f" "$tmp" "$f"; then
             mv -f "$tmp" "$DIR/$f"
             fetched=1
@@ -486,22 +504,12 @@ for f in $FILES; do
             mv -f "$tmp" "$DIR/$f"
             fetched=1
         else
-            # 两个 GitHub 地址都不通时，后面的文件直接走镜像，避免每个文件都重等超时
             GITHUB_BROKEN=1
         fi
     fi
     if [ "$fetched" != "1" ]; then
-        for base in $MIRROR_BASES; do
-            if fetch_show "$base/$f" "$tmp" "$f"; then
-                mv -f "$tmp" "$DIR/$f"
-                fetched=1
-                break
-            fi
-        done
-    fi
-    if [ "$fetched" != "1" ]; then
         rm -f "$tmp"
-        die "下载失败：$f（检查网络能否访问 github.com 或任一 jsDelivr 镜像）"
+        die "下载失败：$f（检查网络能否访问任一 jsDelivr 镜像或 github.com）"
     fi
     ok "$f（已下载完 · $(human_size "$(file_size "$DIR/$f")")）"
 done

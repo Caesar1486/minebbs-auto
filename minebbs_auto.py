@@ -40,7 +40,6 @@ MineBBS 金粒管家 · minebbs_auto.py
 
 import argparse
 import copy
-import getpass
 import http.cookiejar
 import json
 import os
@@ -59,7 +58,7 @@ import urllib.parse
 import urllib.request
 from datetime import datetime, timedelta
 
-VERSION = "2.4.1"
+VERSION = "2.5.0"
 BASE = "https://www.minebbs.com"
 
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -213,7 +212,7 @@ def hbox(title, lines, width=None):
     inner = width - 2
     if title:
         head = "─ " + title + " "
-        k = inner - dw(head) - 1
+        k = inner - dw(head)
         top = "╭" + head + "─" * max(k, 0) + "╮"
     else:
         top = "╭" + "─" * inner + "╮"
@@ -322,6 +321,7 @@ DEFAULT_CONFIG = {
         "forum_pages_per_scan": 3,     # 每轮翻水区列表的页数
         "forum_total_pages": 40,       # 水区列表游标回绕的总页数
         "max_threads_per_scan": 16,    # 每轮最多进入检查的帖子数
+        "scan_timeout_seconds": 60,    # 单轮巡检最长秒数，到点收工（0 = 不限）
         "recheck_hours": 6,            # 同一帖多久之后才重新检查（小时）
         "claim_message": ["感谢楼主的红包！", "谢谢老板！", "蹲到了，谢谢楼主～"],
         "claimed_keep": 200,           # state 里保留最近多少条已领红包记录
@@ -396,6 +396,7 @@ DEFAULT_CONFIG = {
     # ── 界面 ──────────────────────────────────────────────────────────
     "ui": {
         "refresh_seconds": 5,          # 主菜单无操作时多少秒刷新一次状态
+        "live_refresh_seconds": 60,    # 主菜单空闲时多少秒自动拉一次最新数据（0 = 不自动拉）
         "log_tail": 5,                 # 守护页显示最近几行日志
         "log_lines": 30,               # 「看完整日志」显示几行
     },
@@ -432,6 +433,7 @@ CONFIG_NOTES = {
     "red_packet.forum_pages_per_scan": "每轮翻水区列表的页数（在总页数范围内轮转）",
     "red_packet.forum_total_pages": "水区列表游标回绕的总页数",
     "red_packet.max_threads_per_scan": "每轮最多进入检查几个帖子",
+    "red_packet.scan_timeout_seconds": "单轮巡检最长多少秒，到点自动收工并提示本轮没找到红包（0 = 不限）",
     "red_packet.recheck_hours": "同一帖多久之后才重新检查（小时）",
     "red_packet.claim_message": "领红包时附带的留言语料，随机选一句",
     "red_packet.claimed_keep": "state 里保留最近多少条已领红包记录",
@@ -479,6 +481,7 @@ CONFIG_NOTES = {
     "human.typing_max": "打字时间：每字最多秒数",
     "human.typing_cap": "单次打字时间的上限（秒）",
     "ui.refresh_seconds": "主菜单无操作时多少秒刷新一次状态",
+    "ui.live_refresh_seconds": "主菜单空闲时多少秒自动拉一次最新账户数据（0 = 不自动拉）",
     "ui.log_tail": "守护页显示最近几行日志",
     "ui.log_lines": "「看完整日志」显示几行",
     "logging.max_bytes": "daemon.log 超过多少字节轮转成 .1（默认 2MB）",
@@ -902,6 +905,70 @@ def parse_home(html):
     return d
 
 
+def cookie_uid(cfg):
+    """从 xf_user Cookie 里取当前账号 UID（xf_user 形如 136214%2C...）。"""
+    raw = (cfg.get("cookies") or {}).get("xf_user") or ""
+    try:
+        raw = urllib.parse.unquote(str(raw))
+    except Exception:
+        pass
+    m = re.match(r"^\s*(\d+)", raw)
+    return int(m.group(1)) if m else None
+
+
+def parse_member(html):
+    """从个人主页 HTML 读资料栏（<dt>标签</dt><dd>值</dd>）。
+
+    返回 {fields: [(标签, 值)], online, joined, messages, ...}，
+    读不到的键不出现，调用方按存在与否显示。
+    """
+    import html as _h
+    d = {"fields": []}
+    seen = set()
+    kmap = {
+        "在线时长": "online",
+        "注册时间": "joined", "注册日期": "joined", "加入日期": "joined", "注册": "joined",
+        "消息": "messages", "帖子": "messages", "帖子数": "messages",
+        "资源": "resources", "获赞": "likes", "分": "points", "积分": "points",
+        "紫水晶": "crystals", "钻石": "diamonds", "勋章": "medals",
+    }
+    for m in re.finditer(r"<dt[^>]*>(.*?)</dt>\s*<dd[^>]*>(.*?)</dd>", html, re.S):
+        label = re.sub(r"\s+", " ", _h.unescape(re.sub(r"<[^>]+>", " ", m.group(1)))).strip()
+        value = re.sub(r"\s+", " ", _h.unescape(re.sub(r"<[^>]+>", " ", m.group(2)))).strip()
+        if not label or not value or len(label) > 12 or len(value) > 80:
+            continue
+        if label.startswith("最后浏览"):
+            continue
+        if label not in seen:
+            seen.add(label)
+            d["fields"].append((label, value))
+        key = kmap.get(label)
+        if key and key not in d:
+            if key in ("crystals", "diamonds") and value.endswith(label):
+                value = value[:-len(label)].strip()
+            d[key] = value
+    m = re.search(r'<h1[^>]*class="[^"]*username[^"]*"[^>]*>(.*?)</h1>', html, re.S)
+    if m:
+        d["username"] = re.sub(r"\s+", " ", _h.unescape(re.sub(r"<[^>]+>", "", m.group(1)))).strip()
+    return d
+
+
+def fetch_profile(client, cfg):
+    """拉当前账号的个人主页资料；拿不到（WAF / 改版 / 无 UID）返回 {}，不影响主流程。"""
+    uid = cookie_uid(cfg)
+    if not uid:
+        return {}
+    try:
+        st, html = client.get(f"/members/{uid}/")
+        if is_waf(st, html) or st != 200:
+            return {}
+        return parse_member(html)
+    except WafBlocked:
+        return {}
+    except Exception:
+        return {}
+
+
 def parse_bank(html):
     """从银行页读存款、日利率、上次结息时间和钱包余额。"""
     d = {"deposit": None, "rate": None, "last_interest": None, "wallet": None}
@@ -1245,12 +1312,13 @@ def whats_new_threads(client, keywords, pages=2):
     return out
 
 
-def discover_red_threads(client, cfg, state=None):
+def discover_red_threads(client, cfg, state=None, deadline=None):
     """全站撒网：最新回复 + 关键词搜索 + 水区历史页轮转，返回 {url: title}。
 
     三路来源分别由 red_packet.sources.{whats_new,search,forum_pages} 控制；
     任何一路被 WAF 拦都直接上抛，其他异常只跳过该路。
     搜索关键词和版块游标存在 state 里，每轮往后挪，逐步翻遍全站。
+    deadline 是 time.time() 的时间戳，到点就停止往后翻，返回已经拿到的候选。
     """
     rp = cfg.get("red_packet", {})
     kws = list(rp.get("keywords") or ["红包"])
@@ -1259,11 +1327,16 @@ def discover_red_threads(client, cfg, state=None):
     forum = str(rp.get("forum") or "water")
     cands = {}
 
+    def late():
+        return deadline is not None and time.time() >= deadline
+
     # 1) 全站最新回复里标题带关键词的（新红包基本都在这）
-    if src.get("whats_new", True):
+    if src.get("whats_new", True) and not late():
         try:
             for u, t in whats_new_threads(client, title_kws, pages=int(rp.get("whats_new_pages", 2) or 2)):
                 cands.setdefault(u, t)
+                if late():
+                    break
         except WafBlocked:
             raise
         except Exception:
@@ -1271,7 +1344,7 @@ def discover_red_threads(client, cfg, state=None):
 
     # 2) 全站搜索：每轮换一个关键词（省请求，也避开搜索冷却）
     st_s = state if state is not None else {}
-    if src.get("search", True) and kws:
+    if src.get("search", True) and kws and not late():
         cur = int(st_s.get("search_cursor", 0) or 0)
         kw = kws[cur % len(kws)]
         st_s["search_cursor"] = cur + 1
@@ -1284,20 +1357,29 @@ def discover_red_threads(client, cfg, state=None):
             pass
 
     # 3) 水区历史页轮转：很早发但没领完的红包也能翻出来
-    if src.get("forum_pages", True):
+    if src.get("forum_pages", True) and not late():
         cur = int(st_s.get("forum_cursor", 1) or 1)
         per = int(rp.get("forum_pages_per_scan", 3) or 3)
         total = max(1, int(rp.get("forum_total_pages", 40) or 40))
+        moved = 0
         for i in range(per):
+            if late():
+                break
             pg = ((cur - 1 + i) % total) + 1
             try:
                 for u, t in forum_threads(client, forum, pg, pg, title_kws):
                     cands.setdefault(u, t)
+                    if late():
+                        break
             except WafBlocked:
                 raise
             except Exception:
                 pass
-        st_s["forum_cursor"] = ((cur - 1 + per) % total) + 1
+            moved += 1
+        if moved >= per:
+            st_s["forum_cursor"] = ((cur - 1 + per) % total) + 1
+        else:
+            st_s["forum_cursor"] = ((cur - 1 + moved) % total) + 1
 
     return cands
 
@@ -1334,34 +1416,47 @@ def _thread_title(html):
 
 
 def scan_red_packets(client, cfg, state, limit=None, on_msg=None):
-    """巡检一轮红包。返回 {scanned, claimed:[{url,title,amount}], earned, skipped}
+    """巡检一轮红包。返回 {scanned, claimed:[{url,title,amount}], earned, skipped, elapsed, timed_out}
 
     流程：discover_red_threads 撒网 → 过滤掉 recheck_hours 内看过的帖 →
     逐个打开找 openBonus 表单 → 提交并对比钱包差额。
     limit 不传时取 red_packet.max_threads_per_scan。
+    单轮总时长受 red_packet.scan_timeout_seconds 限制（默认 60 秒，0 = 不限），
+    到点就把 timed_out 置 True 收工，不会一直翻下去。
     """
     rp = cfg.get("red_packet", {})
-    res = {"scanned": 0, "claimed": [], "earned": 0.0, "skipped": 0}
+    res = {"scanned": 0, "claimed": [], "earned": 0.0, "skipped": 0,
+           "elapsed": 0.0, "timed_out": False}
     if not rp.get("enabled", True):
         res["disabled"] = True
         return res
 
+    started = time.time()
+    budget = float(rp.get("scan_timeout_seconds", 60) or 0)
+    scan_deadline = started + budget if budget > 0 else None
+
+    def late():
+        return scan_deadline is not None and time.time() >= scan_deadline
+
     checked = state.setdefault("red_checked", {})
-    now = time.time()
+    now = started
     # 清理太老的已检查记录，state 不会越滚越大（checked_keep_days=0 时不清）
     keep_days = float(rp.get("checked_keep_days", 30) or 0)
     if keep_days > 0:
-        deadline = now - keep_days * 86400
-        checked = {u: t for u, t in checked.items() if float(t or 0) >= deadline}
+        cutoff = now - keep_days * 86400
+        checked = {u: t for u, t in checked.items() if float(t or 0) >= cutoff}
         state["red_checked"] = checked
 
-    cands = discover_red_threads(client, cfg, state)
+    cands = discover_red_threads(client, cfg, state, deadline=scan_deadline)
     limit = int(limit or rp.get("max_threads_per_scan", 16) or 16)
     recheck = float(rp.get("recheck_hours", 6) or 6) * 3600
     claimed_keep = max(1, int(rp.get("claimed_keep", 200) or 200))
     tried = 0
     for url in list(cands.keys()):
         if tried >= limit:
+            break
+        if late():
+            res["timed_out"] = True
             break
         try:
             last = float(checked.get(url, 0) or 0)
@@ -1373,6 +1468,10 @@ def scan_red_packets(client, cfg, state, limit=None, on_msg=None):
         res["scanned"] += 1
         try:
             human_pause(1.0, 2.8)
+            if late():
+                res["scanned"] -= 1
+                res["timed_out"] = True
+                break
             st, html = client.get(url)
             if is_waf(st, html):
                 raise WafBlocked()
@@ -1384,6 +1483,10 @@ def scan_red_packets(client, cfg, state, limit=None, on_msg=None):
                 continue
             title = _thread_title(html)
             human_pause(1.5, 4.5)
+            if late():
+                res["scanned"] -= 1
+                res["timed_out"] = True
+                break
             msgs = rp.get("claim_message") or ["感谢楼主的红包！"]
             msg = random.choice(msgs)
             ok, amt = claim_red_packet(client, claim, url, msg)
@@ -1402,6 +1505,9 @@ def scan_red_packets(client, cfg, state, limit=None, on_msg=None):
             raise
         except Exception as e:  # noqa
             res.setdefault("errors", []).append(str(e))
+    res["elapsed"] = round(time.time() - started, 1)
+    if scan_deadline is not None and time.time() >= scan_deadline:
+        res["timed_out"] = True
     return res
 
 
@@ -1654,6 +1760,7 @@ def run_daily(cfg, state, emit=None, want_scan=True, want_water=True):
     rep = {
         "username": None, "signed": False, "sign_earned": 0.0,
         "red_earned": 0.0, "red_claimed": [], "red_scanned": 0,
+        "red_timed_out": False, "red_elapsed": 0.0,
         "water": None, "deposited": 0.0, "deposit_after": None,
         "rate": None, "wallet_after": None, "online": None,
         "date": time.strftime("%Y-%m-%d"), "ts": int(time.time()),
@@ -1676,6 +1783,10 @@ def run_daily(cfg, state, emit=None, want_scan=True, want_water=True):
         rep["red_earned"] = rr.get("earned", 0.0)
         rep["red_claimed"] = rr.get("claimed", [])
         rep["red_scanned"] = rr.get("scanned", 0)
+        rep["red_timed_out"] = bool(rr.get("timed_out"))
+        rep["red_elapsed"] = rr.get("elapsed", 0.0)
+        if rr.get("timed_out"):
+            emit("红包巡检到时间上限，先收工（本轮%s）" % ("已领 %d 个" % len(rep["red_claimed"]) if rep["red_claimed"] else "没找到红包"))
 
     if want_water and cfg.get("water_reply", {}).get("enabled", True):
         human_pause(1.0, 2.6)
@@ -1971,14 +2082,11 @@ def first_run_wizard(app):
         "请求只发往 minebbs.com",
     ], W))
     say()
-    say("  " + dim("把 Cookie 整串贴进来，回车确认（不回显）"))
+    say("  " + dim("把 Cookie 整串贴进来，回车确认（会完整显示出来，太长折行是正常的）"))
     try:
-        raw = getpass.getpass("  Cookie ❯ ").strip()
-    except Exception:
-        try:
-            raw = input("  Cookie ❯ ").strip()
-        except Exception:
-            return False
+        raw = input("  Cookie ❯ ").strip()
+    except (Exception, KeyboardInterrupt):
+        return False
     if not raw:
         return False
     pairs = App.parse_cookie_string(raw)
@@ -2048,12 +2156,14 @@ class App:
     """交互面板：状态卡 + 9 个菜单项 + 键盘循环。"""
 
     def __init__(self):
-        """加载配置和状态；client / snap / bank / err 等连上后再填。"""
+        """加载配置和状态；client / snap / bank / profile / err 等连上后再填。"""
         self.cfg = load_config()
         self.state = load_state()
         self.client = None
         self.snap = None
         self.bank = None
+        self.profile = {}
+        self.last_live = 0.0
         self.err = None
 
     # ---- 初始连接 -------------------------------------------------------
@@ -2077,6 +2187,33 @@ class App:
                     self.bank = parse_bank(bh)
             except Exception:
                 pass
+            self.profile = fetch_profile(self.client, self.cfg)
+            self.client.sync_cookies()
+            self.state = load_state()
+            self.last_live = time.time()
+        except WafBlocked:
+            self.err = "waf"
+        except NotLoggedIn:
+            self.err = "login"
+        except Exception as e:  # noqa
+            self.err = f"error: {e}"
+
+    def refresh_quietly(self):
+        """主菜单空闲时的静默刷新：重新拉首页 / 银行 / 个人资料，失败只记原因不清屏。"""
+        if not self.cfg.get("cookies"):
+            return
+        try:
+            self.client = MineBBS(self.cfg)
+            html, snap = fetch_home(self.client)
+            self.snap = snap
+            self.err = None
+            try:
+                st, bh = self.client.get(bank_page_path(self.cfg))
+                if st == 200 and not is_waf(st, bh):
+                    self.bank = parse_bank(bh)
+            except Exception:
+                pass
+            self.profile = fetch_profile(self.client, self.cfg)
             self.client.sync_cookies()
             self.state = load_state()
         except WafBlocked:
@@ -2085,10 +2222,11 @@ class App:
             self.err = "login"
         except Exception as e:  # noqa
             self.err = f"error: {e}"
+        self.last_live = time.time()
 
     # ---- 画面 -----------------------------------------------------------
     def _status_box(self, W):
-        """拼主菜单上方的「今日状态」盒子（或 Cookie 出错提示）。"""
+        """主菜单上方的状态卡：账户资产 + 签到 + 在线 + 守护。"""
         if self.err == "no_cookie":
             return hbox("还没配置 Cookie", [
                 "先去 www.minebbs.com 登录，把整串 cookie 贴进来：",
@@ -2112,37 +2250,73 @@ class App:
         if not self.snap:
             return ""
         s = self.snap
-        lines = [f"{fg(s.get('username') or '已登录', MINT)}  {dim(time.strftime('%Y-%m-%d %H:%M'))}"]
+        b = self.bank or {}
+        p = self.profile or {}
+        maxw = max(10, W - 4)
+
+        def cut(text, n=None):
+            return clip(str(text), n or maxw)
+
+        def row(left, right, color=MINT):
+            l = clip(str(left), 12)
+            return fg(l, color) + " · " + cut(right, max(4, maxw - dw(l) - 3))
+
+        uid = cookie_uid(self.cfg)
+        name = s.get("username") or "已登录"
+        main = [row(name, ("UID %d" % uid) if uid else "已登录", MINT)]
+        wallet = s.get("wallet")
+        deposit = b.get("deposit")
+        if deposit is not None:
+            main.append(row("钱包/银行", f"{fmt_money(wallet)} / {fmt_money(deposit)} 金粒", GOLD))
+            if isinstance(wallet, (int, float)):
+                main.append(row("总资产", f"{fmt_money(float(wallet) + float(deposit))} 金粒", GOLD))
+            rate = b.get("rate") or 0
+            if rate:
+                main.append(row("每日利息", f"{rate}% · +{float(deposit) * float(rate) / 100:.2f}/天", GOLD))
+        else:
+            main.append(row("钱包", f"{fmt_money(wallet)} 金粒", GOLD))
         if s.get("signed"):
             t = "✓ 今日已签到"
             if s.get("signed_count"):
-                t += f"  {s['signed_count']} 人已签"
-            lines.append("签到  " + fg(t, GREEN))
+                t += f" · {s['signed_count']} 人已签"
+            main.append(fg(cut("签到 · " + t), GREEN))
         else:
-            lines.append("签到  " + fg("○ 今日未签", GOLD))
-        lines.append("钱包  " + fg(fmt_money(s.get("wallet")) + " 金粒", GOLD))
-        if self.bank and self.bank.get("deposit") is not None:
-            d = self.bank["deposit"]
-            r = self.bank.get("rate") or 0
-            lines.append("银行  " + fg(fmt_money(d) + " 金粒", GOLD) + dim(f"  +{d * r / 100:.2f}/天"))
-            li = short_time(self.bank.get("last_interest"))
-            lines.append(dim(f"      日息 {r}% · 结息 {li}"))
+            main.append(fg(cut("签到 · ○ 今日未签"), GOLD))
+        if s.get("sign_count") is not None:
+            main.append(row("本月", f"{s['sign_count']} 次 · 奖励 {fmt_money(s.get('month_reward'))} 金粒", GOLD))
+        if p.get("online"):
+            main.append(row("资料", "在线 " + re.sub(r"\s+", "", str(p["online"])), MINT))
+        community = []
+        if p.get("messages"):
+            community.append("发帖 " + p["messages"])
+        if p.get("resources"):
+            community.append("资源 " + p["resources"])
+        if p.get("likes"):
+            community.append("获赞 " + p["likes"])
+        if community:
+            main.append(row("社区", " · ".join(community), MINT))
+
+        auto = []
         ds = daemon_status()
-        if ds["running"]:
-            lines.append("守护  " + fg("● 运行中", GREEN) + dim(f" · 下次 {fmt_ts(ds['next_daily'])}"))
-        else:
-            lines.append("守护  " + dim("○ 未启动（菜单 05 开启）"))
         on_cfg = self.cfg.get("online") or {}
         if not on_cfg.get("enabled", True):
-            lines.append("在线  " + dim("○ 未开启（菜单 06 开启）"))
+            auto.append(dim(cut("在线 · ○ 未开启（菜单 06 开启）")))
         elif online_window(self.cfg)["online"]:
             nxt = self.state.get("online_next")
-            lines.append("在线  " + fg("● 挂机中", GREEN)
-                         + (dim(f" · 下次 {_fmt_clock(nxt)}") if nxt else ""))
+            auto.append(fg(cut("在线 · ● 挂机中" + (f" · 下次 {_fmt_clock(nxt)}" if nxt else "")), GREEN))
         else:
             win = online_window(self.cfg)
-            lines.append("在线  " + dim("◌ 休息中 · " + _fmt_clock(win.get("next_online")) + " 再上"))
-        return hbox("今日状态", lines, W)
+            auto.append(dim(cut("在线 · ◌ 休息中 · " + _fmt_clock(win.get("next_online")) + " 再上")))
+        if ds["running"]:
+            auto.append(fg(cut("守护 · ● 运行中 · 下次 " + fmt_ts(ds.get("next_daily"))), GREEN))
+        else:
+            auto.append(dim(cut("守护 · ○ 未启动（菜单 05 开启）")))
+        if ds.get("next_scan"):
+            auto.append(dim(cut("巡检 · 下次 " + fmt_ts(ds.get("next_scan")))))
+        live = int((self.cfg.get("ui") or {}).get("live_refresh_seconds", 60) or 0)
+        stamp = time.strftime("%H:%M:%S", time.localtime(self.last_live or time.time()))
+        auto.append(dim(cut(f"更新 {stamp} · " + (f"每 {live}s 自动刷新" if live > 0 else "r 手动刷新"))))
+        return hbox("账户", main, W) + "\n\n" + hbox("自动运行", auto, W)
 
     def draw(self, idx):
         """画主菜单一帧（清屏 → 标题 → 状态卡 → 菜单 → 上次战报 → 按键提示）。"""
@@ -2178,7 +2352,7 @@ class App:
                 bits.append(f"存{last['deposited']:.0f}")
             if bits:
                 say("  " + dim("上次 " + str(last.get("date", "")) + "  " + " · ".join(bits)))
-        say("  " + dim("↑↓ 选择 · Enter 确认 · r 刷新 · q 退出"))
+        say("  " + dim("↑↓ / 1-9 · Enter 确认 · r 刷新 · q 退出"))
         sys.stdout.flush()
 
     # ---- 动作：一键执行 --------------------------------------------------
@@ -2194,6 +2368,7 @@ class App:
             return
         sign_reward = float((self.cfg.get("signin") or {}).get("reward", 50) or 0)
         rep = {"signed": False, "sign_earned": 0.0, "red_earned": 0.0, "red_claimed": [],
+               "red_timed_out": False, "red_elapsed": 0.0,
                "deposited": 0.0, "deposit_after": None, "rate": None, "water": None}
         try:
             html, snap = spin("① 校验登录态 …", lambda: fetch_home(self.client))
@@ -2217,9 +2392,16 @@ class App:
                 rr = spin("③ 巡检红包帖 …", lambda: scan_red_packets(self.client, self.cfg, self.state))
                 rep["red_earned"] = rr.get("earned", 0.0)
                 rep["red_claimed"] = rr.get("claimed", [])
+                rep["red_timed_out"] = bool(rr.get("timed_out"))
+                rep["red_elapsed"] = rr.get("elapsed", 0.0)
+                scan_budget = float((self.cfg.get("red_packet") or {}).get("scan_timeout_seconds", 60) or 0)
                 if rr.get("claimed"):
                     for c in rr["claimed"]:
                         step_ok("③ 领到红包", f"+{c['amount']:.2f} 金粒 · {c['title'][:16]}")
+                    if rr.get("timed_out"):
+                        step_ok("③ 巡检到上限", f"用时 {rr.get('elapsed', 0)} 秒，自动收工")
+                elif rr.get("timed_out"):
+                    step_ok("③ 红包巡检完", f"到 {scan_budget:g} 秒上限，本轮没有新红包")
                 else:
                     step_ok("③ 红包巡检完", f"翻了 {rr.get('scanned', 0)} 帖，没有新的可领")
 
@@ -2291,7 +2473,8 @@ class App:
         if r.get("red_claimed"):
             lines.append("红包      " + fg(f"+{r['red_earned']:.2f} 金粒", GREEN) + dim(f"（{len(r['red_claimed'])} 个）"))
         else:
-            lines.append("红包      " + dim("没捡到"))
+            tail = " · 到点收工" if r.get("red_timed_out") else ""
+            lines.append("红包      " + dim("没捡到" + tail))
         w = r.get("water")
         if w and w.get("ok"):
             lines.append("水楼回帖  " + fg("✓ 已发出", GREEN))
@@ -2334,10 +2517,19 @@ class App:
             for c in rr["claimed"]:
                 step_ok("领到红包", f"+{c['amount']:.2f} 金粒 · {c['title'][:18]}")
         say()
-        say(hbox("这一轮", [
+        lines = [
             f"翻帖      {rr.get('scanned', 0)} 个",
             f"领到      {len(rr.get('claimed', []))} 个 · " + fg(f"+{rr.get('earned', 0):.2f} 金粒", GREEN),
-        ]))
+            f"用时      {rr.get('elapsed', 0)} 秒",
+        ]
+        if rr.get("timed_out"):
+            budget = float((self.cfg.get("red_packet") or {}).get("scan_timeout_seconds", 60) or 0)
+            lines.append(fg(f"到上限    {budget:g} 秒，自动收工", GOLD))
+            if not rr.get("claimed"):
+                lines.append("结果      本轮没有红包")
+        else:
+            lines.append("上限      " + dim(f"{float((self.cfg.get('red_packet') or {}).get('scan_timeout_seconds', 60) or 0):g} 秒"))
+        say(hbox("这一轮", lines))
         self._pause()
 
     # ---- 动作：水楼回帖 --------------------------------------------------
@@ -2382,55 +2574,209 @@ class App:
 
     # ---- 动作：账户概览 --------------------------------------------------
     def action_overview(self):
-        """菜单 04：读首页 + 银行 + 最近流水，打印账户概览。"""
+        """菜单 04：动态账户看板 —— 定时自动刷新，q / 回车返回，r 立即刷新。"""
         screen_clear()
         say()
         if self.err:
             step_fail("先解决登录 / Cookie 问题", "")
             self._pause()
             return
+        ui_cfg = self.cfg.get("ui") or {}
+        live_n = max(0, int(ui_cfg.get("live_refresh_seconds", 60) or 0))
+        meta = {"tx": [], "err": ""}
+
+        def pull(first=False):
+            def work():
+                cli = self.client
+                html, snap = fetch_home(cli)
+                self.snap = snap
+                bank = {}
+                try:
+                    st, bh = cli.get(bank_page_path(self.cfg))
+                    if st == 200 and not is_waf(st, bh):
+                        bank = parse_bank(bh)
+                except WafBlocked:
+                    raise
+                except Exception:
+                    bank = self.bank or {}
+                self.bank = bank
+                self.profile = fetch_profile(cli, self.cfg)
+                try:
+                    cli.sync_cookies()
+                except Exception:
+                    pass
+                try:
+                    meta["tx"] = get_transactions(cli, self.cfg)
+                except WafBlocked:
+                    raise
+                except Exception:
+                    meta["tx"] = []
+                return snap
+            if first:
+                return spin("正在读取账户 …", work)
+            return work()
+
         try:
-            html, snap = spin("正在读取账户 …", lambda: fetch_home(self.client))
-            self.snap = snap
-            st, bh = self.client.get(bank_page_path(self.cfg))
-            bank = parse_bank(bh) if st == 200 and not is_waf(st, bh) else {}
-            self.bank = bank
-            say()
-            lines = [
-                f"账号      {fg(snap.get('username') or '—', MINT)}",
-                f"钱包      {fg(fmt_money(snap.get('wallet')), GOLD)} 金粒",
-            ]
-            if bank.get("deposit") is not None:
-                lines.append(f"银行存款  {fg(fmt_money(bank['deposit']), GOLD)} 金粒")
-                if bank.get("rate"):
-                    lines.append(f"每日利息  {bank['rate']}%  约 {fmt_money(round(bank['deposit'] * bank['rate'] / 100, 2))} 金粒/天")
-                if bank.get("last_interest"):
-                    lines.append(dim(f"上次结息  {short_time(bank['last_interest'])}"))
-            lines.append("签到      " + (fg("今日已完成", GREEN) if snap.get("signed") else fg("今日未签", GOLD)))
-            if snap.get("sign_count") is not None:
-                lines.append(f"签到次数  {snap['sign_count']} 次 · 本月奖励 {fmt_money(snap.get('month_reward'))} 金粒")
-            today = time.strftime("%Y-%m-%d")
-            red_today = sum(float(x.get("amount", 0)) for x in self.state.get("red_claimed", [])
-                            if time.strftime("%Y-%m-%d", time.localtime(float(x.get("ts", 0)))) == today)
-            lines.append("今日红包  " + (fg(f"+{red_today:.2f} 金粒", GREEN) if red_today else dim("0")))
-            say(hbox("账户概览", lines))
-            say()
-            tx = spin("读取最近流水 …", lambda: get_transactions(self.client, self.cfg))
-            if tx:
-                tlines = []
-                for t in tx:
-                    sign = fg(f"{t['amount']:+.2f}", GREEN if t["amount"] > 0 else RED)
-                    tlines.append(f"{pad(t['event'][:5], 10)} {pad(sign, 10)} {dim(short_time(t['time']))}")
-                say(hbox("最近金粒流水", tlines))
+            pull(first=True)
+            self.err = None
+            self.last_live = time.time()
         except WafBlocked:
             self.err = "waf"
             step_fail("被 WAF 拦了", "更新 Cookie")
+            self._pause()
+            return
         except NotLoggedIn:
             self.err = "login"
             step_fail("登录态失效", "更新 Cookie")
+            self._pause()
+            return
         except Exception as e:  # noqa
             step_fail("出错了", str(e)[:40])
-        self._pause()
+            self._pause()
+            return
+
+        def draw_board():
+            screen_clear()
+            say()
+            say("  " + gradient("✦ 账户概览", GOLD, MINT) + dim("   动态看板 · q 返回 · r 刷新"))
+            say()
+            W = ui_width()
+            maxw = max(10, W - 4)
+            s = self.snap or {}
+            b = self.bank or {}
+            p = self.profile or {}
+
+            def cut(t, n=None):
+                return clip(str(t), n or maxw)
+
+            def row(k, v, color=MINT):
+                l = clip(str(k), 10)
+                return fg(l, color) + "  " + cut(v, max(4, maxw - dw(l) - 3))
+
+            lines = []
+            uid = cookie_uid(self.cfg)
+            lines.append(row("用户名", (s.get("username") or "—") + (f"  UID {uid}" if uid else ""), MINT))
+            wallet = s.get("wallet")
+            deposit = b.get("deposit")
+            rate = b.get("rate") or 0
+            lines.append(row("钱包", f"{fmt_money(wallet)} 金粒", GOLD))
+            if deposit is not None:
+                lines.append(row("银行存款", f"{fmt_money(deposit)} 金粒", GOLD))
+                if isinstance(wallet, (int, float)):
+                    lines.append(row("总资产", f"{fmt_money(float(wallet) + float(deposit))} 金粒", GOLD))
+                if rate:
+                    lines.append(row("每日利息", f"{rate}% · +{float(deposit) * float(rate) / 100:.2f}/天", GOLD))
+                if b.get("last_interest"):
+                    lines.append(row("上次结息", short_time(b["last_interest"]), DIMC))
+            if s.get("signed"):
+                t = "✓ 今日已完成"
+                if s.get("signed_count"):
+                    t += f" · {s['signed_count']} 人已签"
+                lines.append(row("签到", t, GREEN))
+            else:
+                lines.append(row("签到", "○ 今日未签", GOLD))
+            if s.get("sign_count") is not None:
+                lines.append(row("本月签到", f"{s['sign_count']} 次 · 奖励 {fmt_money(s.get('month_reward'))} 金粒", GOLD))
+            if p.get("online"):
+                lines.append(row("在线时长", p["online"], MINT))
+            if p.get("joined"):
+                lines.append(row("注册时间", p["joined"], MINT))
+            community = []
+            if p.get("messages"):
+                community.append("发帖 " + p["messages"])
+            if p.get("resources"):
+                community.append("资源 " + p["resources"])
+            if p.get("likes"):
+                community.append("获赞 " + p["likes"])
+            if community:
+                lines.append(row("社区", " · ".join(community), MINT))
+            pts = []
+            if p.get("points"):
+                pts.append(p["points"] + " 分")
+            if p.get("crystals"):
+                pts.append("紫水晶 " + p["crystals"])
+            if pts:
+                lines.append(row("积分", " · ".join(pts), MINT))
+            coll = []
+            if p.get("diamonds"):
+                coll.append("钻石 " + p["diamonds"])
+            if p.get("medals"):
+                coll.append("勋章 " + p["medals"])
+            if coll:
+                lines.append(row("收藏", " · ".join(coll), MINT))
+            say(hbox("账户", lines, W))
+            say()
+
+            ds = daemon_status()
+            st = load_state()
+            today = time.strftime("%Y-%m-%d")
+            red_today = sum(float(x.get("amount", 0)) for x in st.get("red_claimed", [])
+                            if time.strftime("%Y-%m-%d", time.localtime(float(x.get("ts", 0)))) == today)
+            dlines = []
+            on_cfg = self.cfg.get("online") or {}
+            if not on_cfg.get("enabled", True):
+                dlines.append(row("在线", "○ 未开启", DIMC))
+            elif online_window(self.cfg)["online"]:
+                nxt = st.get("online_next")
+                dlines.append(row("在线", "● 挂机中" + (f" · 下次 {_fmt_clock(nxt)}" if nxt else ""), GREEN))
+            else:
+                win = online_window(self.cfg)
+                dlines.append(row("在线", "◌ 休息中 · " + _fmt_clock(win.get("next_online")) + " 再上", DIMC))
+            if ds["running"]:
+                dlines.append(row("守护", f"● 运行中 · pid {ds['pid']}", GREEN))
+            else:
+                dlines.append(row("守护", "○ 未运行", DIMC))
+            dlines.append(row("下次每日", fmt_ts(ds.get("next_daily")), MINT))
+            dlines.append(row("下次巡检", fmt_ts(ds.get("next_scan")), MINT))
+            if ds.get("last_error"):
+                dlines.append(row("上次出错", str(ds["last_error"])[:30], RED))
+            dlines.append(row("今日红包", (f"+{red_today:.2f} 金粒" if red_today else "0"), GREEN if red_today else DIMC))
+            dlines.append(row("最近更新", time.strftime("%H:%M:%S") + (f" · 每 {live_n}s 自动刷新" if live_n else " · r 刷新"), DIMC))
+            say(hbox("动态", dlines, W))
+            tx = meta.get("tx") or []
+            if tx:
+                say()
+                tlines = []
+                for t in tx[:5]:
+                    sign = fg(f"{t['amount']:+.2f}", GREEN if t["amount"] > 0 else RED)
+                    tlines.append(f"{pad(clip(t['event'], 10), 10)} {pad(sign, 10)} {dim(short_time(t['time']))}")
+                say(hbox("最近金粒流水", tlines, W))
+            if meta.get("err"):
+                say()
+                say("  " + fg(clip("刷新失败：" + meta["err"], W - 2), RED))
+            say()
+            say("  " + dim("q / 回车返回 · r 立即刷新"))
+            sys.stdout.flush()
+
+        last_fetch = time.time()
+        while True:
+            try:
+                draw_board()
+            except Exception as e:  # noqa
+                step_fail("画看板出错", str(e)[:40])
+                self._pause()
+                return
+            try:
+                key = read_key(timeout=float(ui_cfg.get("refresh_seconds", 5) or 5))
+            except KeyboardInterrupt:
+                return
+            if key in ("q", "enter", "esc"):
+                return
+            if key == "r" or (live_n > 0 and time.time() - last_fetch >= live_n):
+                try:
+                    pull()
+                    meta["err"] = ""
+                    self.err = None
+                except WafBlocked:
+                    meta["err"] = "WAF 拦截，去更新 Cookie"
+                    self.err = "waf"
+                except NotLoggedIn:
+                    meta["err"] = "登录态失效，去更新 Cookie"
+                    self.err = "login"
+                except Exception as e:  # noqa
+                    meta["err"] = str(e)[:40]
+                last_fetch = time.time()
+                self.last_live = last_fetch
 
     # ---- 动作：全自动守护 ------------------------------------------------
     def action_daemon(self):
@@ -2645,7 +2991,7 @@ class App:
             "（形如 xf_user=...; sl-session=...）",
         ]))
         say()
-        say("  贴完整串 Cookie，回车确认（Esc 取消）：")
+        say("  贴完整串 Cookie，回车确认（粘贴后会整串显示出来，太长折行是正常的；Ctrl+C 取消）：")
         try:
             raw = input("  ❯ ").strip()
         except (Exception, KeyboardInterrupt):
@@ -2700,7 +3046,7 @@ class App:
     def action_settings(self):
         """菜单 08：常用参数的开关和数值，改完立刻 save_config 落盘。
 
-        只放最常用的 11 项；其余 60 多项参数直接改 config.json，
+        只放最常用的 12 项；其余 60 多项参数直接改 config.json，
         或用 `python3 minebbs_auto.py config` 看每项的说明。
         """
         while True:
@@ -2728,6 +3074,7 @@ class App:
                 f"11) 在线挂机      {onoff(on.get('enabled', True))}"
                 + (dim("  一直在线" if online_mode(c) == "always" else "  按计划")
                    if on.get("enabled", True) else ""),
+                f"12) 单轮巡检上限  {fg(str(rp.get('scan_timeout_seconds', 60)), GOLD)} 秒",
             ]
             say(hbox("现在的设置", rows))
             say()
@@ -2798,6 +3145,13 @@ class App:
             elif choice == "11":
                 on["enabled"] = not on.get("enabled", True)
                 save_config(c)
+            elif choice == "12":
+                try:
+                    v = int(float(input("  单轮巡检最多多少秒（5~600，0 = 不限）：").strip() or "60"))
+                    rp["scan_timeout_seconds"] = 0 if v <= 0 else max(5, min(600, v))
+                    save_config(c)
+                except ValueError:
+                    pass
             else:
                 return
 
@@ -2813,7 +3167,7 @@ class App:
 
     # ---- 主循环 ----------------------------------------------------------
     def loop(self):
-        """主循环：画一帧 → 等按键（ui.refresh_seconds 秒没按就重画刷新状态）。"""
+        """主循环：画一帧 → 等按键；空闲到点后静默拉一次最新数据再重画。"""
         self.bootstrap()
         if self.err == "no_cookie":
             if first_run_wizard(self):
@@ -2822,12 +3176,19 @@ class App:
         while True:
             self.draw(idx)
             try:
-                refresh = float((self.cfg.get("ui") or {}).get("refresh_seconds", 5) or 5)
+                ui_cfg = self.cfg.get("ui") or {}
+                refresh = float(ui_cfg.get("refresh_seconds", 5) or 5)
                 key = read_key(timeout=refresh)
             except KeyboardInterrupt:
                 break
             if key is None:
+                live = float((self.cfg.get("ui") or {}).get("live_refresh_seconds", 60) or 0)
+                if live > 0 and self.cfg.get("cookies") and time.time() - (self.last_live or 0) >= live:
+                    self.refresh_quietly()
                 continue
+            if key.isdigit() and 1 <= int(key) <= len(MENU):
+                idx = int(key) - 1
+                key = "enter"
             if key == "up":
                 idx = (idx - 1) % len(MENU)
             elif key == "down":
@@ -2851,6 +3212,7 @@ class App:
                     self.action_online()
                 elif idx == 6:
                     self.action_cookie()
+                    self.last_live = time.time()
                 elif idx == 7:
                     self.action_settings()
                 elif idx == 8:
@@ -3074,9 +3436,11 @@ def daemon_run():
                         client = MineBBS(cfg)
                         rr = scan_red_packets(client, cfg, state, on_msg=daemon_log)
                         client.sync_cookies()
+                        tail = " · 到 %gs 上限收工" % float((cfg.get("red_packet") or {}).get("scan_timeout_seconds", 60) or 0) if rr.get("timed_out") else ""
                         daemon_log(
                             f"红包巡检：翻 {rr.get('scanned', 0)} 帖 · 领到 "
-                            f"{len(rr.get('claimed', []))} 个 · +{rr.get('earned', 0):.2f} 金粒"
+                            f"{len(rr.get('claimed', []))} 个 · +{rr.get('earned', 0):.2f} 金粒 · 用时 {rr.get('elapsed', 0)}s" + tail
+                            + ("" if rr.get("claimed") else ("（本轮没有红包）" if rr.get("timed_out") else ""))
                         )
                         state["last_scan"] = time.time()
                         state["next_scan"] = next_scan_ts(cfg)
@@ -3234,7 +3598,7 @@ def daemon_stop():
 
 REPO = "Caesar1486/minebbs-auto"
 UPDATE_ASSET = "https://github.com/Caesar1486/minebbs-auto/releases/latest/download/minebbs_auto.py"
-UPDATE_MIRROR = "https://cdn.jsdelivr.net/gh/Caesar1486/minebbs-auto@main/minebbs_auto.py"
+UPDATE_MIRROR = "https://cdn.jsdelivr.net/gh/Caesar1486/minebbs-auto@2/minebbs_auto.py"
 
 
 def _http_get_bytes(url, timeout=30, limit=4 * 1024 * 1024):
@@ -3577,7 +3941,9 @@ def cmd_scan(args):
         rr = spin("红包巡检 …", lambda: scan_red_packets(client, cfg, state))
         client.sync_cookies()
         save_state(state)
-        say(f"翻帖 {rr.get('scanned', 0)} 个 · 领到 {len(rr.get('claimed', []))} 个 · +{rr.get('earned', 0):.2f} 金粒")
+        say(f"翻帖 {rr.get('scanned', 0)} 个 · 领到 {len(rr.get('claimed', []))} 个 · +{rr.get('earned', 0):.2f} 金粒 · 用时 {rr.get('elapsed', 0)}s")
+        if rr.get("timed_out"):
+            say("到时间上限，自动收工：本轮没有新的红包" if not rr.get("claimed") else "到时间上限，已自动收工")
         for c in rr.get("claimed", []):
             say(f"  +{c['amount']:.2f}  {c['title'][:40]}")
         return 0
@@ -3677,6 +4043,12 @@ def cmd_status(args):
         if st == 200 and not is_waf(st, bh):
             b = parse_bank(bh)
             say(f"银行存款：{fmt_money(b.get('deposit'))} 金粒 · 日息 {b.get('rate')}%")
+        prof = fetch_profile(client, cfg)
+        if prof.get("online"):
+            say(f"在线时长：{prof['online']}")
+        if prof.get("joined"):
+            say(f"注册时间：{prof['joined']}")
+        state = load_state()
         ds = daemon_status()
         say("守护进程：" + (f"运行中（pid {ds['pid']}，下次 {fmt_ts(ds['next_daily'])}）" if ds["running"] else "未运行"))
         on_cfg = cfg.get("online") or {}

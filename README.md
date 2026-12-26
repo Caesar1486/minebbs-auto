@@ -28,13 +28,13 @@ New to Cookies? A Cookie is the login pass your browser keeps after you sign in 
 
 - **每日签到**：读取首页签到卡片状态，未签到则提交 `mjc-signin-form`，一次 +50 金粒。
 - **自动存银行**：签到后读取银行余额与钱包，按整数把零钱存进银行（可设置保留零钱），享 0.05% 日息复利。
-- **红包巡检**：站内多关键词轮换搜索 + 水区版块页轮转（40 页范围每轮翻 3 页）+ 最新回复列表，新旧红包帖都能翻到；发现 `openBonus` 表单就提交领取，用钱包前后差额判断是否真的领到，领过或领完的记下不再反复点。
+- **红包巡检**：站内多关键词轮换搜索 + 水区版块页轮转（40 页范围每轮翻 3 页）+ 最新回复列表，新旧红包帖都能翻到；发现 `openBonus` 表单就提交领取，用钱包前后差额判断是否真的领到，领过或领完的记下不再反复点。单轮默认 60 秒上限（`red_packet.scan_timeout_seconds`，0 = 不限），到点自动收工并提示本轮没有新红包，不会无限翻帖。
 - **官方水楼回帖**：只去版规指定的水楼帖，默认每天 1 帖、两次间隔至少 4 小时，文案从本地语料池随机挑，不重复。
 - **在线时长挂机**：每隔 3–6 分钟带 Cookie 轮流访问 `/`、`/whats-new/`、`/forums/water/`，论坛按相邻两次访问的间隔累计在线时长，默认 24 小时不断；也可以切换成按计划上下线（几点上线、挂多久、休息多久后再上）。
 - **守护进程**：每日任务在 `07:30–11:30` 窗口内按正态分布取时刻，红包巡检 45–110 分钟随机一次并避开 `00:30–07:00`，在线心跳全天照跑，日志超过 2MB 自动轮转。
 - **首次启动向导**：没有 Cookie 时自动进入，说明怎么拿、贴进去后立刻验证，再逐项问偏好并落盘。
 - **环境自检**：`doctor` 检查 Python 版本、终端、平台、HTTP 后端、目录和 Cookie 状态。
-- **交互面板**：账户概览、一键执行、红包巡检、水楼回帖、在线挂机、守护开关、更新 Cookie、偏好设置；44 列终端下盒子不折行。
+- **交互面板**：主菜单状态卡显示钱包、银行、总资产、日息、签到、在线时长、社区数据与守护状态，空闲每 60 秒静默刷新一次（`ui.live_refresh_seconds`）；账户概览是自动刷新的动态看板，展示个人主页里能读到的在线时长、注册时间、发帖、资源、获赞、积分、紫水晶、钻石、勋章和最近金粒流水，`q` 返回、`r` 立即刷新；主菜单支持 `1-9` 数字键直达。粘贴 Cookie 时整串回显，方便确认没贴漏，44 列终端下盒子不折行。
 - **配置文件**：70 多项行为参数集中在 `config.json`，`python3 minebbs_auto.py config` 打印带批注的当前配置，`config.schema.json` 给编辑器提供悬浮提示与校验。
 - **维护命令**：`history` 看最近执行记录，`cookie --check` 检查 Cookie 是否有效，`autostart` 配置开机自启（Termux:Boot / systemd / launchd），`update` 从 GitHub 最新 Release 更新自身。
 
@@ -74,7 +74,7 @@ curl -fsSL https://raw.githubusercontent.com/Caesar1486/minebbs-auto/main/instal
 如果 `raw.githubusercontent.com` 解析不了（部分移动网络会出现），把安装脚本地址换成 jsDelivr 镜像，脚本内部会自动走镜像下载文件：
 
 ```bash
-curl -fsSL https://cdn.jsdelivr.net/gh/Caesar1486/minebbs-auto@main/install.sh | sh
+curl -fsSL https://cdn.jsdelivr.net/gh/Caesar1486/minebbs-auto@2/install.sh | sh
 ```
 
 **Windows**（PowerShell）：

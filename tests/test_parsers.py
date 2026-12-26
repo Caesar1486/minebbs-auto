@@ -771,5 +771,116 @@ class TestHistoryUpdateAutostart(unittest.TestCase):
                     os.environ["HOME"] = old
 
 
+class TestDynamicPanelAndScanLimit(unittest.TestCase):
+    """v2.5.0 新增：Cookie 回显、巡检时限、动态资料解析、状态卡排版。"""
+
+    def test_cookie_uid(self):
+        cfg = {"cookies": {"xf_user": "136214%2CXJ26I7lv6GmJmxVCn2G"}}
+        self.assertEqual(ma.cookie_uid(cfg), 136214)
+        self.assertEqual(ma.cookie_uid({"cookies": {"xf_user": "42,abc"}}), 42)
+        self.assertIsNone(ma.cookie_uid({"cookies": {}}))
+        self.assertIsNone(ma.cookie_uid({}))
+
+    def test_parse_member(self):
+        html = """<html><h1 class="username"><span>忧渊(老婆控)</span></h1>
+        <dl><dt>在线时长</dt><dd>12 日 3 时 4 分 5 秒</dd>
+        <dt>注册时间</dt><dd>2021/08/16， 14:20</dd>
+        <dt>消息</dt><dd>1,234</dd></dl></html>"""
+        p = ma.parse_member(html)
+        self.assertEqual(p.get("online"), "12 日 3 时 4 分 5 秒")
+        self.assertEqual(p.get("joined"), "2021/08/16， 14:20")
+        self.assertEqual(p.get("messages"), "1,234")
+        self.assertTrue(any(k == "在线时长" for k, _ in p["fields"]))
+
+    def test_fetch_profile_without_uid(self):
+        self.assertEqual(ma.fetch_profile(None, {"cookies": {}}), {})
+
+    def test_cookie_input_is_visible(self):
+        self.assertFalse(hasattr(ma, "getpass"))
+        self.assertNotIn("不回显", open(ma.__file__, encoding="utf-8").read())
+
+    def test_defaults_for_new_keys(self):
+        self.assertEqual(ma.DEFAULT_CONFIG["red_packet"]["scan_timeout_seconds"], 60)
+        self.assertEqual(ma.DEFAULT_CONFIG["ui"]["live_refresh_seconds"], 60)
+        self.assertIn("red_packet.scan_timeout_seconds", ma.CONFIG_NOTES)
+        self.assertIn("ui.live_refresh_seconds", ma.CONFIG_NOTES)
+
+    def test_scan_timeout_stops_early(self):
+        old_disc = ma.discover_red_threads
+        old_pause = ma.human_pause
+        try:
+            ma.discover_red_threads = lambda client, cfg, state, deadline=None: {
+                "https://x/t%d" % i: "t" for i in range(10)
+            }
+            ma.human_pause = lambda a, b: None
+
+            class SlowClient:
+                def __init__(self):
+                    self.calls = 0
+
+                def get(self, url):
+                    self.calls += 1
+                    time.sleep(0.08)
+                    return 200, BONUS_HTML_EMPTY
+
+            cfg = copy.deepcopy(ma.DEFAULT_CONFIG)
+            cfg["red_packet"]["scan_timeout_seconds"] = 0.2
+            cfg["red_packet"]["recheck_hours"] = 0
+            st = {}
+            cli = SlowClient()
+            rr = ma.scan_red_packets(cli, cfg, st)
+            self.assertTrue(rr["timed_out"])
+            self.assertLessEqual(rr["scanned"], 3)
+            self.assertLess(cli.calls, 10)
+            self.assertGreaterEqual(rr["elapsed"], 0.15)
+        finally:
+            ma.discover_red_threads = old_disc
+            ma.human_pause = old_pause
+
+    def test_scan_without_timeout_finishes(self):
+        old_disc = ma.discover_red_threads
+        old_pause = ma.human_pause
+        try:
+            ma.discover_red_threads = lambda client, cfg, state, deadline=None: {
+                "https://x/t1": "t"
+            }
+            ma.human_pause = lambda a, b: None
+
+            class FastClient:
+                def get(self, url):
+                    return 200, BONUS_HTML_EMPTY
+
+            cfg = copy.deepcopy(ma.DEFAULT_CONFIG)
+            cfg["red_packet"]["scan_timeout_seconds"] = 0
+            cfg["red_packet"]["recheck_hours"] = 0
+            rr = ma.scan_red_packets(FastClient(), cfg, {})
+            self.assertFalse(rr["timed_out"])
+            self.assertEqual(rr["scanned"], 1)
+            self.assertIn("elapsed", rr)
+        finally:
+            ma.discover_red_threads = old_disc
+            ma.human_pause = old_pause
+
+    def test_status_box_lines_fit(self):
+        app = object.__new__(ma.App)
+        app.cfg = copy.deepcopy(ma.DEFAULT_CONFIG)
+        app.cfg["cookies"] = {"xf_user": "136214%2Cabc"}
+        app.snap = {
+            "username": "忧渊(老婆控)", "signed": True, "signed_count": 339,
+            "sign_count": 128, "month_reward": 350.0, "wallet": 196.92,
+        }
+        app.bank = {"deposit": 4967.0, "rate": 0.05, "last_interest": "2026/12/26， 11:44"}
+        app.profile = {"online": "12 日 3 时 4 分 5 秒", "joined": "2021/08/16， 14:20"}
+        app.state = {}
+        app.err = None
+        app.last_live = time.time()
+        box = app._status_box(42)
+        lines = re.sub(r"\x1b\[[0-9;]*m", "", box).splitlines()
+        self.assertTrue(lines)
+        for ln in lines:
+            if ln.strip():
+                self.assertEqual(ma.dw(ln), 44, ln)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

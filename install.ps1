@@ -16,7 +16,7 @@ $ErrorActionPreference = "Stop"
 $Repo = "Caesar1486/minebbs-auto"
 $RawBase = "https://raw.githubusercontent.com/$Repo/main"
 $RelBase = "https://github.com/$Repo/releases/latest/download"
-$MirrorBase = "https://cdn.jsdelivr.net/gh/$Repo@v2.4.1"  # 改版本号时同步改这一行
+$MirrorBase = "https://cdn.jsdelivr.net/gh/$Repo@2"  # 2 = 最新 2.x 标签
 $Files = @("minebbs_auto.py", "config.example.json", "config.schema.json")
 
 if ($env:MINEBBS_DIR) { $Dir = $env:MINEBBS_DIR } else { $Dir = Join-Path $HOME "minebbs-auto" }

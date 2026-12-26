@@ -36,6 +36,7 @@
     "forum_pages_per_scan": 3,
     "forum_total_pages": 40,
     "max_threads_per_scan": 16,
+    "scan_timeout_seconds": 60,
     "recheck_hours": 6,
     "claim_message": [
       "感谢楼主的红包！",
@@ -126,6 +127,7 @@
   },
   "ui": {
     "refresh_seconds": 5,
+    "live_refresh_seconds": 60,
     "log_tail": 5,
     "log_lines": 30
   },

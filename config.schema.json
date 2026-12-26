@@ -192,6 +192,13 @@
           "minimum": 1,
           "maximum": 100
         },
+        "scan_timeout_seconds": {
+          "type": "integer",
+          "description": "单轮巡检最长多少秒，到点自动收工并提示本轮没找到红包（0 = 不限）",
+          "default": 60,
+          "minimum": 0,
+          "maximum": 3600
+        },
         "recheck_hours": {
           "type": "integer",
           "description": "同一帖多久之后才重新检查（小时）",
@@ -247,6 +254,7 @@
         "forum_pages_per_scan": 3,
         "forum_total_pages": 40,
         "max_threads_per_scan": 16,
+        "scan_timeout_seconds": 60,
         "recheck_hours": 6,
         "claim_message": [
           "感谢楼主的红包！",
@@ -688,9 +696,16 @@
       "properties": {
         "refresh_seconds": {
           "type": "integer",
-          "description": "主菜单无操作时多少秒刷新一次状态",
+          "description": "主菜单无操作时多少秒重画一次界面",
           "default": 5,
           "minimum": 1
+        },
+        "live_refresh_seconds": {
+          "type": "integer",
+          "description": "主菜单和账户看板空闲时多少秒自动拉一次最新数据（0 = 不自动拉）",
+          "default": 60,
+          "minimum": 0,
+          "maximum": 3600
         },
         "log_tail": {
           "type": "integer",
@@ -710,6 +725,7 @@
       "description": "交互面板的刷新与日志显示",
       "default": {
         "refresh_seconds": 5,
+        "live_refresh_seconds": 60,
         "log_tail": 5,
         "log_lines": 30
       }

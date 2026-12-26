@@ -42,6 +42,7 @@ import argparse
 import copy
 import http.cookiejar
 import json
+import math
 import os
 import random
 import re
@@ -58,7 +59,7 @@ import urllib.parse
 import urllib.request
 from datetime import datetime, timedelta
 
-VERSION = "2.5.3"
+VERSION = "2.6.0"
 BASE = "https://www.minebbs.com"
 
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -143,18 +144,35 @@ def dim(text):
     return f"\033[2m{text}\033[0m" if COLOR else str(text)
 
 
-_ANSI_RE = re.compile(r"\033\[[0-9;]*m")
+_ANSI_RE = re.compile(r"\033\[[0-9;?]*[ -/]*[@-~]")
+_OSC_RE = re.compile(r"\033\][^\007]*(?:\007|\033\\)")
+_CTRL_RE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
+
+
+def clean_text(text):
+    """清掉抓取内容里的终端控制字符（ANSI 转义、\r、\n、制表符等）。
+
+    帖子标题、用户名、事件名都是别人能控制的文本。不清理的话，一个带
+    「\x1b[2J」的标题就能清屏或伪装界面；所有从网页解析出来、准备显示的
+    字符串都应先过这里（纯色输出函数也会在 clip/dw 里再兜一层）。
+    """
+    s = _OSC_RE.sub("", str(text))
+    s = _ANSI_RE.sub("", s)
+    s = _CTRL_RE.sub("", s)
+    return s.replace("\r", " ").replace("\n", " ").replace("\t", " ")
+
+
+def _char_w(ch):
+    """单个字符在终端占几列：组合字符 / 零宽字符 0，中日韩全角 2，其余 1。"""
+    if unicodedata.category(ch) in ("Mn", "Me", "Cf"):
+        return 0
+    return 2 if unicodedata.east_asian_width(ch) in ("W", "F") else 1
 
 
 def dw(text):
-    """终端显示宽度（中文 / 全角算 2 列）。"""
-    text = _ANSI_RE.sub("", str(text))
-    n = 0
-    for ch in text:
-        if unicodedata.category(ch) in ("Mn", "Me", "Cf"):
-            continue
-        n += 2 if unicodedata.east_asian_width(ch) in ("W", "F") else 1
-    return n
+    """终端显示宽度（中文 / 全角算 2 列，组合字符 / 零宽字符算 0）。"""
+    text = clean_text(text)
+    return sum(_char_w(ch) for ch in text)
 
 
 def pad(text, width):
@@ -163,31 +181,70 @@ def pad(text, width):
 
 
 def clip(text, width):
-    """按显示宽度截断（超长就砍掉尾巴，加个省略号）。"""
-    text = _ANSI_RE.sub("", str(text))
-    out, n = [], 0
-    cut = False
+    """按显示宽度截断（超长就砍掉尾巴，加个省略号）。
+
+    宽度规则与 dw() 共用 _char_w：组合字符和零宽字符不占列，也不会像旧版
+    那样在截断边界算出和 dw() 不一致的宽度。
+    """
+    text = clean_text(text)
+    width = max(0, int(width))
+    out, n, cut = [], 0, False
     for ch in text:
-        w = 2 if unicodedata.east_asian_width(ch) in ("W", "F") else 1
+        w = _char_w(ch)
         if n + w > width:
             cut = True
             break
         out.append(ch)
         n += w
     if cut and out:
+        # 给省略号腾 1 列；宽字符放不下就整个退掉，避免半角残片
         while out and n + 1 > width:
-            ch = out.pop()
-            n -= 2 if unicodedata.east_asian_width(ch) in ("W", "F") else 1
-        if out and out[-1] == " ":
+            n -= _char_w(out.pop())
+        while out and out[-1] == " ":
             out.pop()
         return "".join(out) + "…"
+    return "".join(out)
+
+
+def clip_keep_ansi(text, width):
+    """按显示宽度截断，但保留里面的 ANSI 颜色码（hbox 兜底用，避免颜色泄露/超宽折行）。"""
+    text = str(text)
+    width = max(0, int(width))
+    if dw(text) <= width:
+        return text
+    esc_re = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+    out, n = [], 0
+    had_ansi = False
+    for tok in re.split(r"(\x1b\[[0-9;?]*[A-Za-z])", text):
+        if not tok:
+            continue
+        if esc_re.fullmatch(tok):
+            out.append(tok)
+            had_ansi = True
+            continue
+        for ch in tok:
+            w = _char_w(ch)
+            if n + w > width - 1:
+                # 给省略号留 1 列（宽字符塞不下就整个退掉）
+                while out and n + 1 > width:
+                    last = out.pop()
+                    if not esc_re.fullmatch(last):
+                        n -= _char_w(last)
+                out.append("…")
+                if had_ansi:
+                    out.append("\033[0m")
+                return "".join(out)
+            out.append(ch)
+            n += w
+    if had_ansi:
+        out.append("\033[0m")
     return "".join(out)
 
 
 def short_time(s):
     """把 '2026/12/26， 11:44' 这类时间压成 '12/26 11:44'。"""
     s = str(s or "—")
-    m = re.search(r"(\d{4})/(\d{1,2})/(\d{1,2})[，,]\s*(\d{1,2}:\d{2})", s)
+    m = re.search(r"(\d{4})/(\d{1,2})/(\d{1,2})[^0-9]*(\d{1,2}:\d{2})", s)
     if m:
         return f"{int(m.group(2))}/{int(m.group(3))} {m.group(4)}"
     return clip(s, 14)
@@ -225,14 +282,16 @@ def hbox(title, lines, width=None):
     width = width or ui_width()
     inner = width - 2
     if title:
-        head = "─ " + title + " "
+        head = "─ " + clip(title, max(4, inner - 4)) + " "
         k = inner - dw(head)
         top = "╭" + head + "─" * max(k, 0) + "╮"
     else:
         top = "╭" + "─" * inner + "╮"
     out = ["  " + fg(top, DIMC)]
+    inner_w = inner - 2
     for ln in lines:
-        out.append("  " + fg("│", DIMC) + " " + pad(ln, inner - 2) + " " + fg("│", DIMC))
+        ln = clip_keep_ansi(ln, inner_w)
+        out.append("  " + fg("│", DIMC) + " " + pad(ln, inner_w) + " " + fg("│", DIMC))
     out.append("  " + fg("╰" + "─" * inner + "╯", DIMC))
     return "\n".join(out)
 
@@ -316,6 +375,7 @@ DEFAULT_CONFIG = {
         "deposit_reserve": 0.0,                      # 存银行时钱包保留的零钱
         "page_path": "/tool-shop/bank/",             # 银行页面路径
         "deposit_path": "/tool-shop/bank/1/deposit", # 存款表单提交地址
+        "withdraw_path": "/tool-shop/bank/1/withdraw",  # 取款表单地址
         "tx_path": "/credits/transactions/",         # 金粒流水页面路径
         "tx_limit": 8,                               # 账户概览显示最近几条流水
     },
@@ -415,6 +475,63 @@ DEFAULT_CONFIG = {
         "log_lines": 30,               # 「看完整日志」显示几行
     },
 
+    # ── VIP 会员 ──────────────────────────────────────────────────────
+    "vip": {
+        "auto_renew": False,           # 到期前自动花金粒续月度会员（默认关；开启后启动 / 每日流程开头的「开始时候」自动检查）
+        "renew_days_before": 2,        # 剩余天数 <= 这个值就续费（天）
+        "upgrade_id": 1,               # 月度会员的升级 ID（/account/upgrades/<id>/purchase）
+        "cost_gold": 1000,             # 续一个月要花多少金粒（只用于余额判断和提示）
+        "min_gold_reserve": 100,       # 续费后钱包至少还要剩多少金粒，低了就不续
+        "upgrades_path": "/account/upgrades",  # 兑换 VIP 页面
+        "remind_days": [3, 1],         # 到期前哪几天在面板提醒
+    },
+
+    # ── 积分账本 / 资源销售统计 ───────────────────────────────────────
+    "ledger": {
+        "max_pages": 3,                # 统计时最多翻几页流水（每页约 20 条）
+        "export_dir": "exports",       # `ledger --csv` 导出的目录（相对脚本目录）
+        "resource_event": "出售资源",   # 交易事件里代表「资源卖出」的名字
+    },
+
+    # ── 社区动态：提醒 / 私信 / 排行榜 / 我的资源 ─────────────────────
+    "community": {
+        "alerts_limit": 5,             # 面板显示最近几条提醒
+        "dm_limit": 5,                 # 面板显示最近几条私信
+        "rank_keys": ["brcb", "brcd", "most_messages", "xfrm_most_resources", "most_tso"],  # 排行榜页要看的榜
+        "rank_max_pages": 6,           # 查「我的排名」最多往后翻几页（找不到就显示未进前 N）
+        "alerts_path": "/account/alerts",
+        "dm_path": "/direct-messages/",
+        "members_path": "/members/",
+        "resources_path": "/resources/authors/{uid}/",  # 我的资源列表（{uid} 自动换成账号 UID）
+    },
+
+    # ── 工具商店：自动顶贴 / 高亮（默认全部关闭，会花货币） ───────────
+    "shop": {
+        "enabled": False,              # 工具商店自动化的总开关（关着时守护和启动都不会买东西）
+        "auto_bump": False,            # 自动买顶贴卡并给 bump_threads 里的主题顶贴
+        "bump_item_id": 17,            # 金粒顶贴卡 ID（/tool-shop/17/，100 金粒）
+        "bump_item_cost": 100,         # 一张顶贴卡的大致价格，用于预算判断
+        "bump_threads": [],            # 要顶的主题 URL / slug 列表
+        "bump_budget_per_day": 100,    # 每天最多在顶贴上花多少金粒
+        "auto_highlight": False,       # 自动买高亮卡并高亮 highlight_threads 里的主题
+        "highlight_budget_per_day": 500,  # 每天最多在高亮上花多少金粒
+        "highlight_item_id": 9,        # 蓝色高亮卡 ID（/tool-shop/9/，500 金粒）
+        "highlight_item_cost": 500,    # 一张高亮卡的大致价格
+        "highlight_threads": [],       # 要高亮的主题列表
+        "min_gold_reserve": 1000,      # 买完东西钱包至少保留多少金粒，低于这个不买
+    },
+
+    # ── 自动转账 / 发红包（默认关闭，写操作，属于高风险） ─────────────
+    "transfer": {
+        "auto_enabled": False,         # 自动给 recipients 转金粒的总开关（默认关）
+        "recipients": [],              # 收款用户名列表（轮到谁转谁）
+        "amount": 0.0,                 # 每次转多少金粒
+        "min_gold_reserve": 1000,      # 转完钱包至少保留多少金粒
+        "max_per_day": 1,              # 每天最多自动转几次
+        "message": "每日金粒",          # 附言
+        "send_path": "/credits/send-credit",  # 转账页面路径
+    },
+
     # ── 日志与历史 ────────────────────────────────────────────────────
     "logging": {
         "max_bytes": 2097152,          # daemon.log 超过多少字节轮转成 .1（默认 2MB）
@@ -434,6 +551,7 @@ CONFIG_NOTES = {
     "bank.deposit_reserve": "存银行时钱包保留的零钱，0 = 整数全存",
     "bank.page_path": "银行页面路径",
     "bank.deposit_path": "存款表单提交地址",
+    "bank.withdraw_path": "取款表单地址",
     "bank.tx_path": "金粒流水页面路径",
     "bank.tx_limit": "账户概览显示最近几条流水",
     "red_packet.enabled": "红包巡检总开关（开 / 关）",
@@ -498,6 +616,43 @@ CONFIG_NOTES = {
     "ui.live_refresh_seconds": "主菜单和账户看板空闲时多少秒自动拉一次最新数据（0 = 不自动拉）",
     "ui.log_tail": "守护页显示最近几行日志",
     "ui.log_lines": "「看完整日志」显示几行",
+    "vip.auto_renew": "是否到期前自动花金粒续月度会员（默认关；开启后在启动和每日流程开头检查）",
+    "vip.renew_days_before": "剩余天数 <= 这个值就自动续费（天）",
+    "vip.upgrade_id": "月度会员的升级 ID（续费地址 /account/upgrades/<id>/purchase）",
+    "vip.cost_gold": "续一个月要花多少金粒（用于余额判断和提示）",
+    "vip.min_gold_reserve": "续费后钱包至少保留多少金粒，低了就不续",
+    "vip.upgrades_path": "兑换 VIP 页面路径",
+    "vip.remind_days": "到期前哪几天在面板提醒续费",
+    "ledger.max_pages": "统计时最多翻几页流水（每页约 20 条）",
+    "ledger.export_dir": "`ledger --csv` 导出的目录（相对脚本目录）",
+    "ledger.resource_event": "交易事件里代表「资源卖出」的名字",
+    "community.alerts_limit": "面板显示最近几条提醒",
+    "community.dm_limit": "面板显示最近几条私信",
+    "community.rank_keys": "排行榜页要看的榜单 key（如 brcb 金粒榜、brcd 钻石榜）",
+    "community.rank_max_pages": "查「我的排名」最多往后翻几页",
+    "community.alerts_path": "提醒列表页面路径",
+    "community.dm_path": "私信列表页面路径",
+    "community.members_path": "排行榜页面路径",
+    "community.resources_path": "我的资源列表路径模板，{uid} 会替换成账号 UID",
+    "shop.enabled": "工具商店自动化总开关（默认关；关着时守护和启动都不会买东西）",
+    "shop.auto_bump": "自动买顶贴卡并给 bump_threads 里的主题顶贴（会花金粒）",
+    "shop.bump_item_id": "顶贴卡商品 ID（/tool-shop/<id>/）",
+    "shop.bump_item_cost": "一张顶贴卡的大致价格，用于预算判断",
+    "shop.bump_threads": "要顶的主题 URL 或 slug 列表",
+    "shop.bump_budget_per_day": "每天最多在顶贴上花多少金粒",
+    "shop.highlight_budget_per_day": "每天最多在高亮上花多少金粒（独立预算；默认 500，一张蓝高亮卡约 500 金粒）",
+    "shop.auto_highlight": "自动买高亮卡并高亮 highlight_threads 里的主题（会花金粒）",
+    "shop.highlight_item_id": "高亮卡商品 ID",
+    "shop.highlight_item_cost": "一张高亮卡的大致价格",
+    "shop.highlight_threads": "要高亮的主题 URL 或 slug 列表",
+    "shop.min_gold_reserve": "买东西后钱包至少保留多少金粒，低了不买",
+    "transfer.auto_enabled": "是否自动给 recipients 转金粒（默认关；写操作）",
+    "transfer.recipients": "自动转账的收款用户名列表，按天轮换",
+    "transfer.amount": "每次自动转多少金粒",
+    "transfer.min_gold_reserve": "转完钱包至少保留多少金粒",
+    "transfer.max_per_day": "每天最多自动转几次",
+    "transfer.message": "自动转账的附言",
+    "transfer.send_path": "转账页面路径",
     "logging.max_bytes": "daemon.log 超过多少字节轮转成 .1（默认 2MB）",
     "logging.history_max_lines": "history.jsonl 最多保留多少行，0 = 不限",
 }
@@ -598,6 +753,12 @@ def load_config():
             if not isinstance(data, dict):
                 data = {}
             cfg = _deep_merge(cfg, migrate_config(data))
+            # 老版本可能把 config.json 写成了 644；里面有 Cookie，读到就顺手收紧
+            try:
+                if os.name != "nt" and (os.stat(CONFIG_PATH).st_mode & 0o077):
+                    os.chmod(CONFIG_PATH, 0o600)
+            except OSError:
+                pass
         except Exception as e:  # noqa
             say(f"config.json 读不出来，用默认配置：{e}")
     apply_runtime_config(cfg)
@@ -850,9 +1011,28 @@ class MineBBS:
             self.cfg["cookies"] = merged
             save_config(self.cfg)
 
+    @staticmethod
+    def _safe_url(path):
+        """把请求路径收敛到本站：只接受 / 开头的站内路径或 www.minebbs.com 的 HTTPS URL。
+
+        页面里解析出的 form action / 红包链接 / 跳转地址都不可信。如果直接
+        把「https://别的站/...」交给会话，Cookie 虽然按域隔离，但请求本身
+        会被带到站外（SSRF / 探测内网）。这里统一拦住，非本站一律报错。
+        """
+        raw = str(path or "").strip()
+        if raw.startswith("/") and not raw.startswith("//"):
+            return BASE + raw
+        try:
+            u = urllib.parse.urlsplit(raw)
+        except Exception:
+            raise ValueError("非法请求地址：%r" % (raw[:60],))
+        if u.scheme == "https" and u.netloc == "www.minebbs.com":
+            return raw
+        raise ValueError("拒绝请求站外地址：%r" % (raw[:60],))
+
     def _req(self, method, path, **kw):
         """发一个请求：统一超时、计数、按配置的节奏停一下。"""
-        url = path if path.startswith("http") else BASE + path
+        url = self._safe_url(path)
         kw.setdefault("timeout", self.timeout)
         try:
             r = self.s.request(method, url, **kw)
@@ -890,8 +1070,32 @@ def is_waf(status, html):
 # 页面解析
 # ---------------------------------------------------------------------------
 
+def _nav_badge(html, marker):
+    """读导航栏某个入口的未读角标（data-badge）。
+
+    marker 是入口链接 href（如 /account/alerts）。首页里同一个 href 会出现
+    两次（带角标的图标按钮 + 下拉菜单第一项），只认带 data-badge 的那个。
+    """
+    pat = r'<a\b[^>]*href="' + re.escape(marker) + r'"[^>]*>'
+    for m in re.finditer(pat, html):
+        tag = m.group(0)
+        bm = re.search(r'data-badge="(\d+)"', tag)
+        if bm:
+            return int(bm.group(1))
+    return None
+
+
+def _unescape_text(fragment):
+    """把 HTML 片段去标签、反转义、清控制字符、压空白，得到可显示的纯文本。"""
+    import html as _h
+    txt = re.sub(r"<br\s*/?>", " ", str(fragment), flags=re.I)
+    txt = re.sub(r"<[^>]+>", " ", txt)
+    txt = _h.unescape(txt)
+    return re.sub(r"\s+", " ", clean_text(txt)).strip()
+
+
 def parse_home(html):
-    """从首页 HTML 读登录态、昵称、签到状态、签到统计和钱包余额。"""
+    """从首页 HTML 读登录态、昵称、签到、钱包以及钻石/紫水晶/未读角标。"""
     d = {
         "logged_in": 'data-logged-in="true"' in html,
         "username": "",
@@ -900,10 +1104,14 @@ def parse_home(html):
         "sign_count": None,
         "month_reward": None,
         "wallet": None,
+        "diamonds": None,       # 钻石余额（货币菜单里的 <dt>钻石</dt><dd>0 钻石</dd>）
+        "crystals": None,       # 紫水晶余额
+        "alerts_unread": None,  # 未读提醒数（data-badge）
+        "pm_unread": None,      # 未读私信数
     }
-    m = re.search(r'<span class="p-navgroup-linkText">([^<]+)</span>', html)
+    m = re.search(r'<span class="p-navgroup-linkText">(.*?)</span>', html, re.S)
     if m:
-        d["username"] = m.group(1).strip()
+        d["username"] = _unescape_text(m.group(1))
     m = re.search(r"今日已有\s*<strong>\s*(\d+)\s*</strong>\s*人签到", html)
     if m:
         d["signed_count"] = int(m.group(1))
@@ -913,9 +1121,12 @@ def parse_home(html):
     m = re.search(r"本月奖励</span>\s*<span class=\"mjc-stat-value\">\s*([\d,.]+)\s*金粒", html)
     if m:
         d["month_reward"] = _num(m.group(1))
-    m = re.search(r"<dt>\s*金粒\s*</dt>\s*<dd>\s*([\d,.]+)\s*金粒", html)
-    if m:
-        d["wallet"] = _num(m.group(1))
+    for label, key in (("金粒", "wallet"), ("钻石", "diamonds"), ("紫水晶", "crystals")):
+        m = re.search(r"<dt>\s*" + label + r"\s*</dt>\s*<dd>\s*([\d,.]+)\s*" + label, html)
+        if m:
+            d[key] = _num(m.group(1))
+    d["alerts_unread"] = _nav_badge(html, "/account/alerts")
+    d["pm_unread"] = _nav_badge(html, "/direct-messages/")
     return d
 
 
@@ -1003,66 +1214,221 @@ def parse_bank(html):
     return d
 
 
+def _parse_tx_time(text):
+    """把流水里的时间（2026/12/26， 12:14 或 2026-12-26 12:14）转成本地时间戳；失败返回 None。"""
+    t = clean_text(text)
+    m = re.search(r"(\d{4})[/-](\d{1,2})[/-](\d{1,2})[，,\s]+(\d{1,2}):(\d{2})", t)
+    if not m:
+        return None
+    try:
+        return time.mktime((int(m.group(1)), int(m.group(2)), int(m.group(3)),
+                            int(m.group(4)), int(m.group(5)), 0, 0, 0, -1))
+    except (OverflowError, ValueError):
+        return None
+
+
 def parse_tx(html, limit=10):
-    """从金粒流水页读最近 limit 条记录：事件名、金额（带正负）、时间。"""
+    """从金粒流水页读最近 limit 条记录。
+
+    返回的每条记录尽量带全下面这些字段（页面结构缺失时对应值留空/None，
+    老调用方只读 event / amount / time 也不受影响）：
+      event      事件名（页面上的中文，如「红包」「存入银行」「出售资源」）
+      amount     金额，带正负（收入 +，支出 -）
+      currency   货币名（金粒 / 钻石 / 紫水晶）
+      time       原始时间文本
+      ts         本地时间戳（解析不了为 None）
+      key        事件接口 key（href 里 bonus.4034485 的 bonus）
+      id         交易流水号（#4034485 里的数字）
+      url        详情链接（站内相对路径）
+      trigger    触发用户
+      desc       描述（例如「出售了 VeinMiner｜连锁采集」）
+    """
+    import html as _h
     out = []
     for m in re.finditer(r'<tr class="dataList-row[^"]*">(.*?)</tr>', html, re.S):
         row = m.group(1)
         if "dataList-row--header" in row:
             continue
-        tm = re.search(r'<a href="/credits/transactions/[^"]+"[^>]*>([^<]+)</a>', row)
-        am = re.search(r"([+-][\d,.]+)\s*金粒", row)
+        tm = re.search(r'<a\b[^>]*href="(/credits/transactions/[^"]+)"[^>]*>(.*?)</a>', row, re.S)
+        am = re.search(r"([+-])\s*([\d,]+(?:\.\d+)?)\s*(金粒|钻石|紫水晶)", row)
         if not (tm and am):
             continue
+        cells = re.findall(r"<td[^>]*>(.*?)</td>", row, re.S)
         tim = re.search(r'<span class="dataList-secondRow">\s*([^<]+?)\s*</span>', row)
+        time_text = _unescape_text(tim.group(1)) if tim else ""
+        if not time_text:
+            # 有的模板把时间放在 <time title="..."> 里
+            tt = re.search(r'<time\b[^>]*title="([^"]+)"', row)
+            if tt:
+                time_text = _h.unescape(tt.group(1))
+        href = _h.unescape(tm.group(1))
+        km = re.match(r"/credits/transactions/([^/]+?)(?:\.(\d+))?/?$", href)
+        key = km.group(1) if km else ""
+        tid = None
+        if km and km.group(2):
+            tid = km.group(2)
+        else:
+            idm = re.search(r"#(\d+)", row)
+            if idm:
+                tid = idm.group(1)
+        trigger = ""
+        if len(cells) >= 4:
+            trigger = _unescape_text(cells[3])
+        desc = ""
+        if len(cells) >= 6:
+            desc = _unescape_text(cells[5])
+        elif len(cells) >= 5:
+            # 老模板 / 测试夹具只有 5 列：最后一列就是描述或空
+            last = _unescape_text(cells[-1])
+            if last and am.group(0).replace(" ", "") not in last.replace(" ", ""):
+                desc = last
+        amount = _num(am.group(1) + am.group(2))
         out.append({
-            "event": tm.group(1).strip(),
-            "amount": _num(am.group(1)),
-            "time": tim.group(1).strip() if tim else "",
+            "event": _unescape_text(tm.group(2)),
+            "amount": amount,
+            "currency": am.group(3),
+            "time": time_text,
+            "ts": _parse_tx_time(time_text),
+            "key": key,
+            "id": tid,
+            "url": href,
+            "trigger": trigger,
+            "desc": desc,
         })
         if len(out) >= limit:
             break
     return out
 
 
+_ATTR_RE = re.compile(r"""([a-zA-Z_:][-a-zA-Z0-9_:.]*)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))""")
+
+
+def _tag_attrs(tag):
+    """把 HTML 标签里的属性解析成小写 key 的字典（支持双引号、单引号、无引号）。"""
+    d = {}
+    for m in _ATTR_RE.finditer(tag):
+        val = m.group(2) if m.group(2) is not None else (
+            m.group(3) if m.group(3) is not None else (m.group(4) or ""))
+        d[m.group(1).lower()] = val
+    return d
+
+
 def _form_fields(form_html):
-    """从一段表单 HTML 里抽出所有带 name 的 input / submit button 字段。"""
+    """从一段表单 HTML 里抽出所有带 name 的字段。
+
+    支持 input / button / textarea / select，单双引号和无引号属性都能读；
+    跳过 disabled 字段（浏览器不会提交它们）。返回 [(name, value)] 列表，
+    顺序和页面一致。调用方一般转成 dict 再覆盖要填的值。
+    """
+    import html as _h
     fields = []
-    for im in re.finditer(r"<input\b[^>]*>|<button\b[^>]*>", form_html):
-        tag = im.group(0)
-        nm = re.search(r'name="([^"]+)"', tag)
-        if not nm:
+    tag_re = re.compile(r"<input\b[^>]*>|<button\b[^>]*>|<textarea\b[^>]*>|<select\b[^>]*>", re.I)
+    for im in tag_re.finditer(form_html):
+        raw = im.group(0)
+        low = raw.lower()
+        attrs = _tag_attrs(raw)
+        name = attrs.get("name")
+        if not name or "disabled" in attrs:
             continue
-        if tag.startswith("<button") and 'type="submit"' not in tag:
-            continue
-        vm = re.search(r'value="([^"]*)"', tag)
-        fields.append((nm.group(1), vm.group(1) if vm else ""))
+        if low.startswith("<input"):
+            typ = (attrs.get("type") or "text").lower()
+            if typ in ("submit", "button", "reset", "image", "file"):
+                continue
+            if typ in ("checkbox", "radio") and "checked" not in attrs:
+                continue
+            val = attrs.get("value", "")
+            if typ in ("checkbox", "radio") and "value" not in attrs:
+                val = "1"
+            fields.append((name, _h.unescape(val)))
+        elif low.startswith("<button"):
+            typ = (attrs.get("type") or "submit").lower()
+            if typ != "submit":
+                continue
+            fields.append((name, _h.unescape(attrs.get("value", ""))))
+        elif low.startswith("<textarea"):
+            end = re.search(r"</textarea\s*>", form_html[im.end():], re.I)
+            body = form_html[im.end():im.end() + end.start()] if end else ""
+            fields.append((name, _h.unescape(body).strip()))
+        else:  # select：取 selected 的 option，没有就取第一个
+            end = re.search(r"</select\s*>", form_html[im.end():], re.I)
+            inner = form_html[im.end():im.end() + end.start()] if end else ""
+            opts = re.findall(r"<option\b([^>]*)>(.*?)</option>", inner, re.S | re.I)
+            chosen = ""
+            for oattrs, otext in opts:
+                oa = _tag_attrs(oattrs)
+                if "selected" in oattrs.lower() or "selected" in oa:
+                    chosen = oa.get("value", _unescape_text(otext))
+                    break
+            if not chosen and opts:
+                oa = _tag_attrs(opts[0][0])
+                chosen = oa.get("value", _unescape_text(opts[0][1]))
+            fields.append((name, _h.unescape(chosen)))
     return fields
 
 
 def find_form(html, class_keyword=None, action_keyword=None):
-    """返回 (action, fields) 或 None。"""
-    for fm in re.finditer(r"<form\b[^>]*>", html):
+    """返回第一个匹配的表单 (action, fields) 或 None。
+
+    同时支持双引号、单引号、无引号的 action 属性；缺 _xfToken 时退回用
+    页面里的 data-csrf 补上（XenForo 两种写法都有）。
+    """
+    for fm in re.finditer(r"<form\b[^>]*>", html, re.I):
         tag = fm.group(0)
         if class_keyword and class_keyword not in tag:
             continue
         start = fm.end()
-        end = html.find("</form>", start)
+        end = html.lower().find("</form>", start)
         if end < 0:
             continue
         inner = html[start:end]
         if action_keyword and action_keyword not in (tag + inner[:400]):
             continue
-        action = ""
-        am = re.search(r'action="([^"]*)"', tag)
-        if am:
-            action = am.group(1)
+        attrs = _tag_attrs(tag)
+        action = attrs.get("action", "")
         fields = _form_fields(inner)
         if not any(k == "_xfToken" for k, _ in fields):
             cm = re.search(r'data-csrf="([^"]+)"', html)
             if cm:
                 fields.append(("_xfToken", cm.group(1)))
         return action, fields
+    return None
+
+
+def iter_forms(html):
+    """遍历页面里的所有表单，返回 [(action, method, fields, tag)]。"""
+    out = []
+    low = html.lower()
+    for fm in re.finditer(r"<form\b[^>]*>", html, re.I):
+        tag = fm.group(0)
+        end = low.find("</form>", fm.end())
+        if end < 0:
+            continue
+        attrs = _tag_attrs(tag)
+        action = attrs.get("action", "")
+        method = (attrs.get("method") or "get").lower()
+        fields = _form_fields(html[fm.end():end])
+        if not any(k == "_xfToken" for k, _ in fields):
+            cm = re.search(r'data-csrf="([^"]+)"', html)
+            if cm:
+                fields.append(("_xfToken", cm.group(1)))
+        out.append((action, method, fields, tag))
+    return out
+
+
+def resolve_site_url(path):
+    """把页面里的相对路径或本站 URL 统一成以 / 开头的站内路径；站外地址返回 None。"""
+    import html as _h
+    raw = _h.unescape(str(path or "")).strip()
+    if not raw:
+        return None
+    if raw.startswith("/") and not raw.startswith("//"):
+        return raw
+    try:
+        u = urllib.parse.urlsplit(raw)
+    except Exception:
+        return None
+    if u.scheme == "https" and u.netloc == "www.minebbs.com":
+        return u.path + (("?" + u.query) if u.query else "")
     return None
 
 
@@ -1102,9 +1468,7 @@ def do_signin(client, home_html, snap):
 
     action, fields = form
     data = dict(fields)
-    url = action if action else "/"
-    if url.startswith("/"):
-        url = BASE + url
+    url = resolve_site_url(action) or "/"
 
     human_pause(0.8, 2.4)
     status, html = client.post(url, data, headers={
@@ -1205,6 +1569,1193 @@ def get_transactions(client, cfg=None, limit=None):
     if is_waf(status, html):
         raise WafBlocked()
     return parse_tx(html, n)
+
+
+# ---------------------------------------------------------------------------
+# v2.6.0 新能力：VIP / 取款 / 账本 / 社区 / 商店 / 转账
+# ---------------------------------------------------------------------------
+# 这一大段函数都不依赖交互界面：CLI 子命令、面板、守护进程共用。
+# 涉及花钱或写操作的函数都只负责「真的去做」，要不要做、要不要确认由上层
+# （CLI 参数 / 面板开关 / 守护配置）决定，方便单测里完全离线验证。
+
+def _page_error(html):
+    """从 XenForo 响应里提取红色错误提示（blockMessage--error），没有返回空串。"""
+    m = re.search(r'blockMessage--error[^>]*>(.*?)</div>', html, re.S)
+    if not m:
+        return ""
+    return _unescape_text(m.group(1))
+
+
+# ---- VIP 会员 -------------------------------------------------------------
+
+def parse_vip(html, now=None):
+    """解析 /account/upgrades 页面里的 VIP 状态。
+
+    返回 dict：
+      active       当前是否在有效期内
+      name         升级名称（如「兑换月度会员」）
+      expires_ts   到期时间戳（读不到为 None）
+      expires_text 页面上的到期时间文本
+      days_left    剩余天数（按整天向下取整，已过期为 0；比如还剩 2 天 3 小时显示 2）
+      expired      是否已过期
+      cost         续一个月要多少金粒（页面提示里的数字）
+      upgrade_id   升级 ID（从购买链接里读）
+      purchase_url 购买 / 续费入口（页面没有时为 None）
+      renewable    页面上是否有可用购买入口
+    """
+    now = time.time() if now is None else float(now)
+    d = {
+        "active": False, "name": "", "expires_ts": None, "expires_text": "",
+        "days_left": None, "expired": False, "cost": None, "upgrade_id": None,
+        "purchase_url": None, "renewable": False,
+    }
+    idx = html.find("已购买升级资格")
+    block = html[idx:idx + 6000] if idx >= 0 else ""
+    if block:
+        nm = re.search(r'<label class="formRow-label">(.*?)</label>', block, re.S)
+        if nm:
+            d["name"] = _unescape_text(nm.group(1))
+        cm = re.search(r'<dfn[^>]*class="formRow-hint"[^>]*>(.*?)</dfn>', block, re.S)
+        if cm:
+            c = re.search(r'([\d,]+)\s*金粒', _unescape_text(cm.group(1)))
+            if c:
+                d["cost"] = _num(c.group(1))
+        tm = re.search(r'<time\b[^>]*data-timestamp="(\d+)"[^>]*>(.*?)</time>', block, re.S)
+        if not tm:
+            tm = re.search(r'过期：\s*<time\b[^>]*data-timestamp="(\d+)"[^>]*>(.*?)</time>', block, re.S)
+        if tm:
+            d["expires_ts"] = int(tm.group(1))
+            d["expires_text"] = _unescape_text(tm.group(2))
+    if d["cost"] is None:
+        c = re.search(r'([\d,]+)\s*金粒\s*/\s*月', html)
+        if c:
+            d["cost"] = _num(c.group(1))
+    # 购买入口：a href 或 form action 两种模板都认
+    pm = re.search(r'(?:href|action)=["\'](/account/upgrades/(\d+)/purchase)["\']', html)
+    if pm:
+        d["purchase_url"] = pm.group(1)
+        d["upgrade_id"] = int(pm.group(2))
+    elif d["expires_ts"] is not None:
+        # 已购区块上方有时会带 upgrade id 的隐藏字段；读不到就留空，由配置兜底
+        im = re.search(r'name="upgrade_id"[^>]*value="(\d+)"', html)
+        if im:
+            d["upgrade_id"] = int(im.group(1))
+    if d["expires_ts"] is not None:
+        d["expired"] = d["expires_ts"] <= now
+        d["active"] = not d["expired"]
+        d["days_left"] = max(0, int((d["expires_ts"] - now) // 86400))
+    d["renewable"] = bool(d["purchase_url"])
+    return d
+
+
+def vip_reminder(vip, cfg, now=None):
+    """根据 VIP 状态生成提醒文本；不需要提醒返回空串。"""
+    if not vip:
+        return ""
+    vc = cfg.get("vip") or {}
+    now = time.time() if now is None else float(now)
+    if not vip.get("active"):
+        if vip.get("expires_ts"):
+            return "VIP 已到期（%s）" % (vip.get("expires_text") or "")
+        return ""
+    days = vip.get("days_left")
+    if days is None:
+        return ""
+    remind = vc.get("remind_days") or [3, 1]
+    try:
+        remind = [int(x) for x in remind]
+    except Exception:
+        remind = [3, 1]
+    if days <= 0:
+        return "VIP 今天到期（%s）" % (vip.get("expires_text") or "")
+    if days in remind or days <= 1:
+        return "VIP 还有 %d 天到期（%s）" % (days, vip.get("expires_text") or "")
+    return ""
+
+
+def do_vip_renew(client, cfg, force=False, dry_run=False):
+    """尝试续费一个月 VIP。返回 dict（attempted / renewed / skipped / reason / vip_before / vip_after）。
+
+    说明：MineBBS 的兑换页在会员有效期内只显示「已购买升级资格」，没有续费
+    按钮；只有到期后页面才会出现购买入口。所以 auto_renew 在剩余天数进入阈值
+    时会先检查，看到入口才真正提交，没有入口就跳过并记原因，不会乱点。
+    force=True 只跳过「剩余天数阈值」判断，不绕过「页面必须有购买入口」。
+    dry_run=True 只检查不提交。
+    """
+    vc = cfg.get("vip") or {}
+    path = str(vc.get("upgrades_path") or "/account/upgrades")
+    res = {"attempted": False, "renewed": False, "skipped": False, "reason": "",
+           "cost": None, "vip_before": None, "vip_after": None, "purchase_url": None}
+    status, html = client.get(path)
+    if is_waf(status, html):
+        raise WafBlocked()
+    if status >= 400:
+        raise RuntimeError("兑换 VIP 页面返回 HTTP %s" % status)
+    vip = parse_vip(html)
+    res["vip_before"] = vip
+    res["vip_after"] = vip
+    cost = vip.get("cost") or vc.get("cost_gold", 1000) or 1000
+    res["cost"] = float(cost)
+    days_before = float(vc.get("renew_days_before", 2) or 0)
+    if vip.get("active") and vip.get("days_left") is not None \
+            and vip["days_left"] > days_before and not force:
+        res["skipped"] = True
+        res["reason"] = "VIP 还有 %d 天到期，未到续费阈值（剩 %g 天以内才续）" % (
+            vip["days_left"], days_before)
+        return res
+    purchase = resolve_site_url(vip.get("purchase_url") or "")
+    if not purchase:
+        # 页面没有链接时，不猜地址直接提交；只有页面明确给出入口才继续
+        res["skipped"] = True
+        if vip.get("active"):
+            res["reason"] = "VIP 仍在有效期内，兑换页没有续费入口（到期后才会出现购买按钮）"
+        else:
+            res["reason"] = "兑换页没找到月度会员购买入口（可能已下架或改成别的升级 ID）"
+        return res
+    res["purchase_url"] = purchase
+    if dry_run:
+        res["would_renew"] = True
+        return res
+    status, ph = client.get(purchase)
+    if is_waf(status, ph):
+        raise WafBlocked()
+    if status >= 400:
+        raise RuntimeError("VIP 购买页返回 HTTP %s" % status)
+    form = find_form(ph, action_keyword=purchase) or find_form(ph, action_keyword="/account/upgrades/")
+    if not form:
+        res["reason"] = "VIP 购买页没找到提交表单（可能页面改了）"
+        return res
+    action, fields = form
+    data = dict(fields)
+    submit_to = resolve_site_url(action) or purchase
+    res["attempted"] = True
+    human_pause(0.8, 2.0)
+    status, rh = client.post(submit_to, data, headers={
+        "Referer": BASE + path,
+        "X-Requested-With": "XMLHttpRequest",
+    })
+    if is_waf(status, rh):
+        raise WafBlocked()
+    err = _page_error(rh)
+    status2, html2 = client.get(path)
+    if is_waf(status2, html2):
+        raise WafBlocked()
+    vip2 = parse_vip(html2)
+    res["vip_after"] = vip2
+    before_ts = vip.get("expires_ts") or 0
+    after_ts = vip2.get("expires_ts") or 0
+    renewed = bool(after_ts and (after_ts > before_ts or not vip.get("active")))
+    if renewed:
+        res["renewed"] = True
+        res["reason"] = "续费成功，新到期时间 %s" % (vip2.get("expires_text") or "")
+    elif err:
+        res["reason"] = "提交失败：" + err
+    else:
+        res["reason"] = "提交后有效期没有变化（可能金粒不足或站点限制了续费）"
+    return res
+
+
+def maybe_auto_renew_vip(client, cfg, state=None, wallet=None, on_msg=None):
+    """自动续费入口：配置开启 + 进入续费窗口 + 钱包够钱才会提交。
+
+    调用时机是「开始的时候」——面板启动 bootstrap、守护进程每日流程开头。
+    同一天只检查一次（state.vip_auto_last_date），避免每次刷新都发请求。
+    """
+    vc = cfg.get("vip") or {}
+    res = {"skipped": True, "renewed": False, "reason": ""}
+    if not vc.get("auto_renew", False):
+        res["reason"] = "未开启自动续费"
+        return res
+    today = time.strftime("%Y-%m-%d")
+    if state is not None and state.get("vip_auto_last_date") == today:
+        res["reason"] = "今天已经检查过自动续费"
+        return res
+    failed = False
+    try:
+        status, html = client.get(str(vc.get("upgrades_path") or "/account/upgrades"))
+        if is_waf(status, html):
+            raise WafBlocked()
+        if status >= 400:
+            raise RuntimeError("兑换 VIP 页面返回 HTTP %s" % status)
+        vip = parse_vip(html)
+        days_before = float(vc.get("renew_days_before", 2) or 0)
+        if vip.get("active") and vip.get("days_left") is not None \
+                and vip["days_left"] > days_before:
+            res["reason"] = "VIP 还有 %d 天到期，未到自动续费窗口" % vip["days_left"]
+            if state is not None:
+                state["vip_auto_last_date"] = today
+            return res
+        cost = float(vip.get("cost") or vc.get("cost_gold", 1000) or 1000)
+        if wallet is None:
+            _, snap = fetch_home(client)
+            wallet = snap.get("wallet")
+        reserve = float(vc.get("min_gold_reserve", 100) or 0)
+        if wallet is not None and float(wallet) < cost + reserve:
+            res["reason"] = "钱包 %.2f 金粒，不够续费 %.0f 且保留 %.0f" % (
+                float(wallet), cost, reserve)
+            if state is not None:
+                state["vip_auto_last_date"] = today
+            if on_msg:
+                on_msg("自动续费跳过：" + res["reason"])
+            return res
+        r = do_vip_renew(client, cfg, force=False)
+        res.update(r)
+        if r.get("renewed"):
+            res["skipped"] = False
+            if state is not None:
+                state["vip_last_renew"] = int(time.time())
+            if on_msg:
+                on_msg("VIP 自动续费成功：" + str(r.get("reason") or ""))
+        else:
+            if on_msg and not r.get("skipped"):
+                on_msg("VIP 自动续费没成：" + str(r.get("reason") or ""))
+    except WafBlocked:
+        failed = True
+        raise
+    except Exception as e:  # noqa
+        failed = True
+        res["reason"] = str(e)[:80]
+        if on_msg:
+            on_msg("VIP 自动续费出错：" + res["reason"])
+    finally:
+        # 只有真检查过（含跳过）才记“今天已检查”；WAF/网络异常留到下次还能重试
+        if state is not None and not failed:
+            state["vip_auto_last_date"] = today
+    return res
+
+
+# ---- 银行取款 / 存取历史 ----------------------------------------------------
+
+def _pick_bank_amount_field(fields):
+    """在银行表单里挑出填写金额的字段名（页面模板不同，字段名可能是 points/amount）。"""
+    names = [k for k, _ in fields]
+    for cand in ("points", "amount", "value", "money", "withdraw", "deposit"):
+        if cand in names:
+            return cand
+    for k in names:
+        if not k.startswith("_") and k not in ("last_date", "last_known_date", "redirect"):
+            return k
+    return None
+
+
+def do_withdraw(client, cfg, amount, check_only=False):
+    """从银行取款 amount 金粒。返回 dict（withdrawn / deposit_before/after / wallet_after）。
+
+    表单字段名从取款页自动识别，优先 points（和存款同一套 DBShop 模板）。
+    check_only=True 只读取银行页并校验金额，不提交。
+    """
+    bk = cfg.get("bank") or {}
+    page_path = bank_page_path(cfg)
+    wd_path = str(bk.get("withdraw_path") or "/tool-shop/bank/1/withdraw")
+    try:
+        amount = float(amount)
+    except (TypeError, ValueError):
+        raise ValueError("取款金额要是数字")
+    if amount <= 0:
+        raise ValueError("取款金额要大于 0")
+    if abs(amount - round(amount)) > 1e-6:
+        raise ValueError("取款表单只收整数，请填整数金粒")
+    amount = float(int(round(amount)))
+    res = {"withdrawn": 0.0, "deposit_before": None, "deposit_after": None,
+           "wallet_before": None, "wallet_after": None, "amount": amount, "skipped": False}
+    status, bank_html = client.get(page_path)
+    if is_waf(status, bank_html):
+        raise WafBlocked()
+    if status >= 400:
+        raise RuntimeError("银行页返回 HTTP %s" % status)
+    bank = parse_bank(bank_html)
+    res["deposit_before"] = bank.get("deposit")
+    res["wallet_before"] = bank.get("wallet")
+    if bank.get("deposit") is None:
+        raise RuntimeError("银行页没解析到当前存款")
+    if amount > float(bank["deposit"]) + 1e-6:
+        res["skipped"] = True
+        res["reason"] = "存款只有 %s，取不出 %s" % (fmt_money(bank["deposit"]), fmt_money(amount))
+        return res
+    if check_only:
+        res["reason"] = "检查通过，可以取 %s 金粒" % fmt_money(amount)
+        return res
+    status, wd_html = client.get(wd_path)
+    if is_waf(status, wd_html):
+        raise WafBlocked()
+    if status >= 400:
+        raise RuntimeError("取款页返回 HTTP %s" % status)
+    form = find_form(wd_html, action_keyword=wd_path) or find_form(wd_html, action_keyword="withdraw")
+    if not form:
+        raise RuntimeError("取款页没找到取款表单（可能需要浏览器验证或页面改版）")
+    action, fields = form
+    fname = _pick_bank_amount_field(fields)
+    if not fname:
+        raise RuntimeError("取款表单里没认出金额字段")
+    data = dict(fields)
+    data[fname] = "%d" % int(amount)
+    human_pause(0.8, 2.0)
+    status, rh = client.post(resolve_site_url(action) or wd_path, data, headers={
+        "Referer": BASE + page_path,
+        "X-Requested-With": "XMLHttpRequest",
+    })
+    if is_waf(status, rh):
+        raise WafBlocked()
+    err = _page_error(rh)
+    if err:
+        raise RuntimeError("取款失败：" + err)
+    status, bank_html2 = client.get(page_path)
+    if is_waf(status, bank_html2):
+        raise WafBlocked()
+    bank2 = parse_bank(bank_html2)
+    res["deposit_after"] = bank2.get("deposit")
+    res["wallet_after"] = bank2.get("wallet")
+    if bank.get("deposit") is not None and bank2.get("deposit") is not None:
+        moved = round(float(bank["deposit"]) - float(bank2["deposit"]), 2)
+        res["withdrawn"] = moved if moved > 0 else 0.0
+    if res["withdrawn"] <= 0:
+        raise RuntimeError("提交后存款没有减少（可能表单字段不对或站点规则限制）")
+    return res
+
+
+# ---- 积分账本 / 资源销售统计 ----------------------------------------------
+
+def fetch_transactions(client, cfg, max_pages=None, stop_after=None):
+    """翻若干页金粒流水并合并返回（去重、按页面顺序从新到旧）。
+
+    path 取 bank.tx_path；第 2 页起用 XenForo 的 /page-N/ 形式。
+    某页条数不足 15 条或已经和上一页重复时认为翻到底了。
+    """
+    bk = cfg.get("bank") or {}
+    lk = cfg.get("ledger") or {}
+    base = str(bk.get("tx_path") or "/credits/transactions/")
+    if not base.endswith("/"):
+        base += "/"
+    pages = int(max_pages if max_pages is not None else (lk.get("max_pages", 3) or 3))
+    pages = max(1, min(30, pages))
+    out, seen = [], set()
+    for page in range(1, pages + 1):
+        path = base if page == 1 else base + "page-%d/" % page
+        status, html = client.get(path)
+        if is_waf(status, html):
+            raise WafBlocked()
+        if status >= 400:
+            if page == 1:
+                raise RuntimeError("流水页返回 HTTP %s" % status)
+            break
+        rows = parse_tx(html, limit=200)
+        fresh = 0
+        for r in rows:
+            key = (r.get("id"), r.get("time"), r.get("amount"), r.get("event"))
+            if key in seen:
+                continue
+            seen.add(key)
+            out.append(r)
+            fresh += 1
+        if len(rows) < 15 or fresh == 0:
+            break
+        if stop_after is not None and len(out) >= int(stop_after):
+            break
+    return out
+
+
+def summarize_ledger(rows, cfg=None, now=None):
+    """把流水列表汇总成账本统计。
+
+    返回：total_in/out/net（当前页范围内所有金粒流水）、today_in/out、
+    month_in/out、by_event（按事件汇总，按金额绝对值排序）、sales（资源销售
+    按资源名汇总）、recent7（最近 7 天每日净收入）。
+    """
+    now = time.time() if now is None else float(now)
+    today_s = time.strftime("%Y-%m-%d", time.localtime(now))
+    month_s = time.strftime("%Y-%m", time.localtime(now))
+    rk = ((cfg or {}).get("ledger") or {}).get("resource_event") or "出售资源"
+    res = {
+        "count": 0, "total_in": 0.0, "total_out": 0.0, "net": 0.0,
+        "today_in": 0.0, "today_out": 0.0, "month_in": 0.0, "month_out": 0.0,
+        "by_event": [], "sales": [], "recent7": [],
+    }
+    events, sales = {}, {}
+    day_net = {}
+    for r in rows:
+        cur = r.get("currency") or "金粒"
+        if cur != "金粒":
+            continue
+        amt = float(r.get("amount") or 0)
+        ev = str(r.get("event") or "其他")
+        ts = r.get("ts")
+        res["count"] += 1
+        if amt >= 0:
+            res["total_in"] += amt
+        else:
+            res["total_out"] += -amt
+        e = events.setdefault(ev, {"event": ev, "count": 0, "total": 0.0, "income": 0.0, "expense": 0.0})
+        e["count"] += 1
+        e["total"] += amt
+        if amt >= 0:
+            e["income"] += amt
+        else:
+            e["expense"] += -amt
+        if ts:
+            ds = time.strftime("%Y-%m-%d", time.localtime(float(ts)))
+            ms = ds[:7]
+            if ds == today_s:
+                if amt >= 0:
+                    res["today_in"] += amt
+                else:
+                    res["today_out"] += -amt
+            if ms == month_s:
+                if amt >= 0:
+                    res["month_in"] += amt
+                else:
+                    res["month_out"] += -amt
+            day_net[ds] = day_net.get(ds, 0.0) + amt
+        is_sale = (ev == rk) or str(r.get("key") or "").startswith("mjrcp-sell-resource") \
+            or str(r.get("desc") or "").startswith("出售了")
+        if is_sale and amt > 0:
+            name = str(r.get("desc") or "").replace("出售了", "", 1).strip() or ev
+            s = sales.setdefault(name, {"name": name, "count": 0, "revenue": 0.0, "last": ""})
+            s["count"] += 1
+            s["revenue"] += amt
+            s["last"] = r.get("time") or s["last"]
+    res["net"] = round(res["total_in"] - res["total_out"], 2)
+    res["total_in"] = round(res["total_in"], 2)
+    res["total_out"] = round(res["total_out"], 2)
+    res["by_event"] = sorted(events.values(), key=lambda x: abs(x["total"]), reverse=True)
+    res["sales"] = sorted(sales.values(), key=lambda x: x["revenue"], reverse=True)
+    recent = []
+    for i in range(6, -1, -1):
+        ds = time.strftime("%Y-%m-%d", time.localtime(now - i * 86400))
+        recent.append({"date": ds, "net": round(day_net.get(ds, 0.0), 2)})
+    res["recent7"] = recent
+    return res
+
+
+def export_ledger_csv(rows, cfg, path=None):
+    """把流水明细导出成 CSV（utf-8-sig，Excel 打开不乱码），返回实际写入路径。"""
+    import csv
+    if path is None:
+        d = str(((cfg or {}).get("ledger") or {}).get("export_dir") or "exports")
+        if not os.path.isabs(d):
+            d = os.path.join(APP_DIR, d)
+        try:
+            os.makedirs(d, exist_ok=True)
+        except OSError:
+            pass
+        path = os.path.join(d, "minebbs_ledger_%s.csv" % time.strftime("%Y%m%d_%H%M%S"))
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8-sig", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(["时间", "事件", "金额", "货币", "触发用户", "描述", "链接"])
+        for r in rows:
+            w.writerow([
+                clean_text(r.get("time") or ""), clean_text(r.get("event") or ""),
+                "%.2f" % float(r.get("amount") or 0), clean_text(r.get("currency") or "金粒"),
+                clean_text(r.get("trigger") or ""), clean_text(r.get("desc") or ""),
+                BASE + (r.get("url") or "") if r.get("url") else "",
+            ])
+    os.replace(tmp, path)
+    return path
+
+
+# ---- 社区：提醒 / 私信 / 排行榜 / 我的资源 ---------------------------------
+
+def parse_alerts(html, limit=5):
+    """尽力解析 /account/alerts 的最近提醒。
+
+    XenForo 的提醒页会在每个 <li class="...alert..."> / <div class="contentRow ...
+    is-unread"> 里放一条提醒。不同主题模板的 class 名不完全一样，这里按
+    「容器里第一条有效链接 + 时间 + 未读标记」来抽，读不到就返回空列表，
+    不会因为改版抛异常。
+    """
+    out, seen = [], set()
+    pat = r'<li\b[^>]*class="[^"]*(?:alert|block-row)[^"]*"[^>]*>(.*?)</li>'
+    blocks = [(m.group(1), m.group(0)) for m in re.finditer(pat, html, re.S)]
+    if not blocks:
+        pat = r'<div\b[^>]*class="[^"]*contentRow[^"]*"[^>]*>(.*?)</div>\s*</div>'
+        blocks = [(m.group(1), m.group(0)) for m in re.finditer(pat, html, re.S)]
+    for b, full in blocks:
+        am = re.search(r'<a\b[^>]*href="([^"]+)"[^>]*>(.*?)</a>', b, re.S)
+        if not am:
+            continue
+        href = resolve_site_url(am.group(1))
+        text = _unescape_text(am.group(2))
+        if not href or len(text) < 2 or href in ("/account/alerts", "/account/alerts/"):
+            continue
+        if href in seen:
+            continue
+        seen.add(href)
+        tm = re.search(r'<time\b[^>]*title="([^"]+)"[^>]*>(.*?)</time>', b, re.S)
+        when = ""
+        if tm:
+            when = _unescape_text(tm.group(1)) or _unescape_text(tm.group(2))
+        else:
+            tm = re.search(r'<span class="dataList-secondRow">\s*([^<]+?)\s*</span>', b)
+            if tm:
+                when = _unescape_text(tm.group(1))
+        out.append({"title": text, "href": href, "time": when,
+                    "unread": ("is-unread" in full) or ("alert--unread" in full)})
+        if len(out) >= limit:
+            break
+    return out
+
+
+def parse_dms(html, limit=5):
+    """尽力解析 /direct-messages/ 的最近私信会话。
+
+    会话链接形如 /direct-messages/xxx.123/；只取带数字 ID 的链接，跳过导航
+    里的 /direct-messages/ 本身。结构读不到返回空列表。
+    """
+    out, seen = [], set()
+    for m in re.finditer(r'<a\b[^>]*href="(/direct-messages/[^"#]+)"[^>]*>(.*?)</a>', html, re.S):
+        href = resolve_site_url(m.group(1))
+        if not href or not re.search(r"\.\d+/?$", href):
+            continue
+        title = _unescape_text(m.group(2))
+        if len(title) < 1 or href in seen:
+            continue
+        seen.add(href)
+        start = max(0, m.start() - 500)
+        ctx = html[start:m.start()]
+        tm = re.search(r'<time\b[^>]*title="([^"]+)"[^>]*>', ctx)
+        when = _clean_attr(tm.group(1)) if tm else ""
+        unread = ("is-unread" in ctx[-180:]) or ("unread" in ctx[-180:].lower())
+        out.append({"title": title, "href": href, "time": when, "unread": unread})
+        if len(out) >= limit:
+            break
+    return out
+
+
+def _clean_attr(s):
+    """清掉属性里的 HTML 转义并压空白。"""
+    import html as _h
+    return _unescape_text(_h.unescape(str(s or "")))
+
+
+def parse_leaderboard(html, limit=5):
+    """解析 /members/ 首页的各个排行榜前 limit 名。
+
+    返回 {key: {"key","title","href","top":[{"rank","uid","name","value"}]}}；
+    key 是榜单链接里的 ?key= 参数（如 brcb = 金粒榜）。
+    """
+    out = {}
+    starts = [m.start() for m in re.finditer(r'<li\b[^>]*class="memberOverviewBlock"', html)]
+    for i, st in enumerate(starts):
+        block = html[st:starts[i + 1] if i + 1 < len(starts) else len(html)]
+        hm = re.search(r'<a\b[^>]*href="/members/\?key=([^"&]+)"[^>]*>(.*?)</a>', block, re.S)
+        if not hm:
+            continue
+        key = hm.group(1)
+        title = _unescape_text(hm.group(2))
+        href = "/members/?key=" + key
+        ol = re.search(r'<ol[^>]*class="[^"]*memberOverviewBlock-list[^"]*"[^>]*>(.*?)</ol>', block, re.S)
+        if not ol:
+            continue
+        items = []
+        for li in re.findall(r"<li\b[^>]*>(.*?)</li>", ol.group(1), re.S):
+            um = re.search(r'href="/members/(?:[^"/]+\.)?(\d+)/"', li)
+            nm = re.search(r'<a\b[^>]*class="username[^"]*"[^>]*>(.*?)</a>', li, re.S)
+            vm = re.search(r'contentRow-extra[^>]*>(.*?)</div>', li, re.S)
+            if not um or not nm:
+                continue
+            items.append({
+                "rank": len(items) + 1,
+                "uid": int(um.group(1)),
+                "name": _unescape_text(nm.group(1)),
+                "value": _unescape_text(vm.group(1)) if vm else "",
+            })
+            if len(items) >= limit:
+                break
+        out[key] = {"key": key, "title": title, "href": href, "top": items}
+    return out
+
+
+def parse_member_list(html, limit=50):
+    """解析 /members/?key=xxx 榜单列表页的成员行，返回 (rows, has_next)。"""
+    ol = re.search(r'<ol[^>]*class="[^"]*memberOverviewBlock-list[^"]*"[^>]*>(.*?)</ol>', html, re.S)
+    area = ol.group(1) if ol else ""
+    rows = []
+    for li in re.findall(r"<li\b[^>]*>(.*?)</li>", area, re.S):
+        um = re.search(r'href="/members/(?:[^"/]+\.)?(\d+)/"', li)
+        nm = re.search(r'<a\b[^>]*class="username[^"]*"[^>]*>(.*?)</a>', li, re.S)
+        vm = re.search(r'contentRow-extra[^>]*>(.*?)</div>', li, re.S)
+        if not um or not nm:
+            continue
+        rows.append({"uid": int(um.group(1)), "name": _unescape_text(nm.group(1)),
+                     "value": _unescape_text(vm.group(1)) if vm else ""})
+        if len(rows) >= limit:
+            break
+    has_next = bool(re.search(r'class="[^"]*pageNav-jump--next[^"]*"', html)) or ("page-" in html and "pageNav" in html)
+    return rows, has_next
+
+
+def fetch_leaderboard(client, cfg, rank_key=None, uid=None):
+    """拉排行榜首页；给了 rank_key + uid 时继续往后翻页找「我的排名」。
+
+    返回 {"boards": {...}, "rank_key": ..., "my_rank": {...}|None, "pages_checked": N}
+    rank 找不到时 my_rank 为 None，reason 里说明翻到第几页。
+    """
+    cm = cfg.get("community") or {}
+    path = str(cm.get("members_path") or "/members/")
+    status, html = client.get(path)
+    if is_waf(status, html):
+        raise WafBlocked()
+    if status >= 400:
+        raise RuntimeError("排行榜页返回 HTTP %s" % status)
+    boards = parse_leaderboard(html)
+    res = {"boards": boards, "rank_key": rank_key, "my_rank": None, "pages_checked": 0, "reason": ""}
+    if not rank_key or not uid:
+        return res
+    key = str(rank_key)
+    for b in boards.values():
+        for it in b.get("top", []):
+            if int(it.get("uid") or 0) == int(uid):
+                res["my_rank"] = {"rank": it["rank"], "name": it["name"], "value": it.get("value", ""),
+                                  "key": key, "title": b.get("title", key)}
+                return res
+    max_pages = max(1, int(cm.get("rank_max_pages", 6) or 6))
+    offset = 0
+    for page in range(1, max_pages + 1):
+        lp = path + "?key=%s" % urllib.parse.quote(key)
+        if page > 1:
+            lp += "&page=%d" % page
+        status, lhtml = client.get(lp)
+        if is_waf(status, lhtml):
+            raise WafBlocked()
+        if status >= 400:
+            break
+        rows, has_next = parse_member_list(lhtml)
+        res["pages_checked"] = page
+        if not rows:
+            break
+        for i, row in enumerate(rows):
+            if int(row.get("uid") or 0) == int(uid):
+                res["my_rank"] = {"rank": offset + i + 1, "name": row["name"],
+                                  "value": row.get("value", ""), "key": key,
+                                  "title": (boards.get(key) or {}).get("title", key)}
+                return res
+        offset += len(rows)
+        if not has_next:
+            break
+    res["reason"] = "翻了 %d 页没找到，可能未进前 %d 名" % (res["pages_checked"], offset)
+    return res
+
+
+def parse_my_resources(html, limit=20):
+    """尽力解析「我的资源」页面：返回 [{title, href}]（去重）。
+
+    没有存到真实页面样本，所以这里只抽稳定的资源链接（/resources/<slug>.<id>/）
+    和链接文字；下载/购买等统计字段等拿到真实页面后再补。
+    """
+    out, seen = [], set()
+    for m in re.finditer(r'<a\b[^>]*href="(/resources/[^"/]+\.\d+/?)"[^>]*>(.*?)</a>', html, re.S):
+        href = resolve_site_url(m.group(1))
+        title = _unescape_text(m.group(2))
+        if not href or len(title) < 2 or href in seen:
+            continue
+        seen.add(href)
+        out.append({"title": title, "href": href})
+        if len(out) >= limit:
+            break
+    return out
+
+
+def fetch_community(client, cfg):
+    """拉社区动态三件套：提醒、私信、我的资源。各分区独立容错，WAF 上抛。"""
+    cm = cfg.get("community") or {}
+    res = {"alerts": [], "dms": [], "resources": [], "errors": {}}
+    try:
+        st, html = client.get(str(cm.get("alerts_path") or "/account/alerts"))
+        if is_waf(st, html):
+            raise WafBlocked()
+        if st == 200:
+            res["alerts"] = parse_alerts(html, int(cm.get("alerts_limit", 5) or 5))
+        else:
+            res["errors"]["alerts"] = "HTTP %s" % st
+    except WafBlocked:
+        raise
+    except Exception as e:  # noqa
+        res["errors"]["alerts"] = str(e)[:40]
+    try:
+        st, html = client.get(str(cm.get("dm_path") or "/direct-messages/"))
+        if is_waf(st, html):
+            raise WafBlocked()
+        if st == 200:
+            res["dms"] = parse_dms(html, int(cm.get("dm_limit", 5) or 5))
+        else:
+            res["errors"]["dms"] = "HTTP %s" % st
+    except WafBlocked:
+        raise
+    except Exception as e:  # noqa
+        res["errors"]["dms"] = str(e)[:40]
+    uid = cookie_uid(cfg)
+    if uid:
+        try:
+            rpath = str(cm.get("resources_path") or "/resources/authors/{uid}/").replace("{uid}", str(uid))
+            st, html = client.get(rpath)
+            if is_waf(st, html):
+                raise WafBlocked()
+            if st == 200:
+                res["resources"] = parse_my_resources(html)
+            else:
+                res["errors"]["resources"] = "HTTP %s" % st
+        except WafBlocked:
+            raise
+        except Exception as e:  # noqa
+            res["errors"]["resources"] = str(e)[:40]
+    return res
+
+
+# ---- 工具商店 / 背包 -------------------------------------------------------
+
+def parse_shop_items(html):
+    """解析 /tool-shop/ 商品列表。
+
+    返回 [{id, title, price, currency, purchase_url, stock, sold}]。
+    页面用 <div class="itemList-item structItem ..."> 包每个商品。
+    """
+    out = []
+    starts = [m.start() for m in re.finditer(r'<div\b[^>]*class="itemList-item\b', html)]
+    for i, st in enumerate(starts):
+        block = html[st:starts[i + 1] if i + 1 < len(starts) else len(html)]
+        idm = re.search(r'href="/tool-shop/(\d+)/"', block)
+        if not idm:
+            continue
+        title_m = re.search(r'<a\b[^>]*href="/tool-shop/%s/"[^>]*>(.*?)</a>' % idm.group(1), block, re.S)
+        price_m = re.search(r'href="/tool-shop/%s/purchase"[^>]*>(.*?)</a>' % idm.group(1), block, re.S)
+        price_txt = _unescape_text(price_m.group(1)) if price_m else ""
+        pm = re.search(r'([\d,.]+)\s*(金粒|钻石|紫水晶)', price_txt)
+        stock = sold = ""
+        sm = re.search(r"<dt>\s*库存\s*</dt>\s*<dd>\s*(.*?)\s*</dd>", block, re.S)
+        if sm:
+            stock = _unescape_text(sm.group(1))
+        dm = re.search(r"<dt>\s*销量\s*</dt>\s*<dd>\s*(.*?)\s*</dd>", block, re.S)
+        if dm:
+            sold = _unescape_text(dm.group(1))
+        out.append({
+            "id": int(idm.group(1)),
+            "title": _unescape_text(title_m.group(1)) if title_m else ("商品 %s" % idm.group(1)),
+            "price": _num(pm.group(1)) if pm else None,
+            "currency": pm.group(2) if pm else "",
+            "purchase_url": "/tool-shop/%s/purchase" % idm.group(1),
+            "stock": stock, "sold": sold,
+        })
+    return out
+
+
+def parse_inventory(html):
+    """解析 /tool-shop/inventory/ 背包页：返回 [{title, count}]（读不到返回 []）。
+
+    背包页当前账号是空的，没有真实条目样本；用通用的行扫描兜底，等有样本
+    再补精确字段。
+    """
+    out = []
+    # 常见模板：每行带商品链接 /tool-shop/<id>/ 或 /tool-shop/inventory/<id>/
+    for m in re.finditer(r'<a\b[^>]*href="/tool-shop/(?:inventory/)?(\d+)/?"[^>]*>(.*?)</a>', html, re.S):
+        title = _unescape_text(m.group(2))
+        if len(title) < 2:
+            continue
+        out.append({"id": int(m.group(1)), "title": title, "count": ""})
+    return out
+
+
+def do_buy_item(client, cfg, item_id, confirm=False):
+    """买一个工具商店商品（/tool-shop/<id>/purchase 的 overlay 表单）。
+
+    这是花钱操作：调用方必须显式确认（confirm=True 或用户输入 --yes）。
+    返回 dict：{ok, item, price, currency, message}；表单找不到/出错抛异常或 ok=False。
+    """
+    sid = str(int(item_id))
+    shop_path = "/tool-shop/%s/" % sid
+    purchase_path = "/tool-shop/%s/purchase" % sid
+    res = {"ok": False, "item": None, "price": None, "currency": "", "message": ""}
+    status, html = client.get(shop_path)
+    if is_waf(status, html):
+        raise WafBlocked()
+    if status >= 400:
+        raise RuntimeError("商品页返回 HTTP %s" % status)
+    tm = re.search(r'<meta property="og:title" content="([^"]+)"', html)
+    res["item"] = _clean_attr(tm.group(1)) if tm else ("商品 %s" % sid)
+    pm = re.search(r'class="[^"]*\bbutton--purchase[^"]*"[^>]*>.*?</i>\s*(.*?)</a>', html, re.S)
+    if pm:
+        ptxt = _unescape_text(pm.group(1))
+        p = re.search(r'([\d,.]+)\s*(金粒|钻石|紫水晶)', ptxt)
+        if p:
+            res["price"] = _num(p.group(1))
+            res["currency"] = p.group(2)
+    if not confirm:
+        res["message"] = "未确认，没有提交购买"
+        return res
+    status, ph = client.get(purchase_path)
+    if is_waf(status, ph):
+        raise WafBlocked()
+    if status >= 400:
+        raise RuntimeError("购买页返回 HTTP %s" % status)
+    form = find_form(ph, action_keyword=purchase_path) or find_form(ph, action_keyword="/tool-shop/")
+    if not form:
+        res["message"] = "购买页没找到提交表单（可能需要浏览器验证或页面改版）"
+        return res
+    action, fields = form
+    data = dict(fields)
+    # 数量字段默认 1
+    for k in list(data.keys()):
+        if k.lower() in ("quantity", "amount", "count") and not str(data[k]).strip():
+            data[k] = "1"
+    human_pause(0.8, 2.0)
+    status, rh = client.post(resolve_site_url(action) or purchase_path, data, headers={
+        "Referer": BASE + shop_path,
+        "X-Requested-With": "XMLHttpRequest",
+    })
+    if is_waf(status, rh):
+        raise WafBlocked()
+    err = _page_error(rh)
+    if err:
+        res["message"] = "购买失败：" + err
+        return res
+    # 确认：背包页出现该商品，或响应里有成功字样
+    ok = False
+    try:
+        st2, ih = client.get("/tool-shop/inventory/")
+        if is_waf(st2, ih):
+            raise WafBlocked()
+        if st2 == 200 and res["item"] and res["item"][:6] in ih:
+            ok = True
+    except WafBlocked:
+        raise
+    except Exception:  # noqa
+        pass
+    if not ok and any(k in rh for k in ("购买成功", "已购买", "成功购买")):
+        ok = True
+    res["ok"] = ok
+    res["message"] = "购买成功" if ok else "提交了购买表单，但没在背包里看到商品（可能余额不足或站点限制）"
+    return res
+
+
+def _find_thread_item_action(html, kind=None):
+    """在主题页里找「使用顶贴卡 / 高亮卡」的表单。
+
+    返回 (action, fields, matched_text) 或 None。kind 为 bump / highlight 时
+    优先匹配对应关键字；找不到精确匹配时再退回任何 /tool-shop/ 或 bump 表单。
+    """
+    keys = []
+    if kind == "bump":
+        keys = ["顶贴", "bump"]
+    elif kind == "highlight":
+        keys = ["高亮", "highlight", "style"]
+    cands = []
+    for action, method, fields, tag in iter_forms(html):
+        if method != "post":
+            continue
+        # 把 form 开标签和后面 600 字符（按钮文字通常紧跟在里面）一起纳入匹配
+        pos = html.find(tag)
+        text = html[pos:pos + 600] if pos >= 0 else tag
+        low = (action + " " + text).lower()
+        if "openbonus" in low or "add-reply" in low or "search" in low or "cookies" in low:
+            continue
+        if keys and any(k.lower() in low for k in keys):
+            cands.insert(0, (action, fields, _unescape_text(text)[:60]))
+        elif "/tool-shop/" in action or "bump" in low or "顶贴" in low or "高亮" in low:
+            cands.append((action, fields, _unescape_text(text)[:60]))
+    return cands[0] if cands else None
+
+
+def do_thread_item_action(client, cfg, thread, kind="bump"):
+    """尝试在主题页使用背包里的顶贴卡 / 高亮卡。
+
+    thread 可以是完整 URL、/threads/xxx/ 或 slug。页面没有可用表单时返回
+    {ok: False, reason: ...}，不会硬提交。
+    """
+    raw = str(thread or "").strip()
+    if not raw:
+        return {"ok": False, "reason": "没填主题"}
+    if raw.startswith("http"):
+        p = resolve_site_url(raw)
+        if not p:
+            return {"ok": False, "reason": "主题地址不是本站"}
+        path = p
+    elif raw.startswith("/"):
+        path = raw
+    else:
+        path = "/threads/%s/" % raw
+    status, html = client.get(path)
+    if is_waf(status, html):
+        raise WafBlocked()
+    if status >= 400:
+        return {"ok": False, "reason": "主题页返回 HTTP %s" % status}
+    found = _find_thread_item_action(html, kind=kind)
+    if not found:
+        return {"ok": False, "reason": "主题页没找到「%s」可用的表单入口（可能背包里没对应卡或页面改版）" % kind}
+    action, fields, matched = found
+    data = dict(fields)
+    human_pause(0.8, 2.0)
+    status, rh = client.post(resolve_site_url(action) or path, data, headers={
+        "Referer": BASE + path,
+        "X-Requested-With": "XMLHttpRequest",
+    })
+    if is_waf(status, rh):
+        raise WafBlocked()
+    err = _page_error(rh)
+    if err:
+        return {"ok": False, "reason": "提交失败：" + err}
+    return {"ok": True, "reason": "已提交（入口：%s）" % matched, "thread": path}
+
+
+def maybe_auto_shop(client, cfg, state=None, on_msg=None):
+    """自动顶贴 / 高亮：默认关闭，开启后受每日预算和最低余额双重限制。
+
+    流程：依次处理配置里的主题 → 先尝试直接使用已有卡 → 不行再买一张卡
+    （受 bump_budget_per_day / min_gold_reserve 限制）后重试。每个主题每天
+    只试一次（state.shop_attempts），任何一步失败只记日志，不中断主流程。
+    """
+    sc = cfg.get("shop") or {}
+    res = {"bumped": 0, "highlighted": 0, "bought": 0, "skipped": 0, "reasons": []}
+    if not sc.get("enabled", False):
+        res["reasons"].append("工具商店自动化未开启")
+        return res
+    today = time.strftime("%Y-%m-%d")
+    if state is not None:
+        att = state.setdefault("shop_attempts", {})
+        if att.get("date") != today:
+            state["shop_attempts"] = {"date": today, "spent": 0.0, "items": {}}
+            att = state["shop_attempts"]
+    else:
+        att = {"date": today, "spent": 0.0, "items": {}}
+    attempts = att.setdefault("items", {})
+    # 每日花费按「顶贴 / 高亮」分别记账，各自有自己的预算上限。
+    # 老 state.json 里的 spent 是单个数字，读进来当成顶贴已花。
+    raw_spent = att.get("spent")
+    if isinstance(raw_spent, dict):
+        spent_by = {"bump": float(raw_spent.get("bump") or 0),
+                    "highlight": float(raw_spent.get("highlight") or 0)}
+    else:
+        spent_by = {"bump": float(raw_spent or 0), "highlight": 0.0}
+
+    def log(msg):
+        res["reasons"].append(msg)
+        if on_msg:
+            on_msg(msg)
+
+    def do_kind(kind, enabled, threads, item_id, item_cost, budget=None):
+        if not enabled:
+            return
+        if not threads:
+            res["skipped"] += 1
+            return
+        for th in threads:
+            tkey = "%s:%s" % (kind, th)
+            if tkey in attempts:
+                continue
+            attempts[tkey] = "trying"
+            try:
+                act = do_thread_item_action(client, cfg, th, kind=kind)
+                if act.get("ok"):
+                    attempts[tkey] = "ok"
+                    if kind == "bump":
+                        res["bumped"] += 1
+                    else:
+                        res["highlighted"] += 1
+                    log("%s成功：%s" % ("顶贴" if kind == "bump" else "高亮", th))
+                    continue
+                # 直接用卡不行：看预算和余额是否允许买卡
+                cost = float(item_cost or 0)
+                if budget is not None and spent_by[kind] + cost > float(budget):
+                    attempts[tkey] = "over-budget"
+                    log("%s跳过（今日预算不够）：%s" % (kind, th))
+                    continue
+                if res_wallet is not None:
+                    reserve = float(sc.get("min_gold_reserve", 1000) or 0)
+                    total_spent = sum(spent_by.values())
+                    if float(res_wallet) - total_spent - cost < reserve:
+                        attempts[tkey] = "low-balance"
+                        log("%s跳过（余额低于保留线）：%s" % (kind, th))
+                        continue
+                buy = do_buy_item(client, cfg, item_id, confirm=True)
+                if not buy.get("ok"):
+                    attempts[tkey] = "buy-failed"
+                    log("%s买卡没成：%s" % (kind, buy.get("message") or ""))
+                    continue
+                res["bought"] += 1
+                spent_by[kind] += cost
+                att["spent"] = dict(spent_by)
+                act2 = do_thread_item_action(client, cfg, th, kind=kind)
+                if act2.get("ok"):
+                    attempts[tkey] = "ok"
+                    if kind == "bump":
+                        res["bumped"] += 1
+                    else:
+                        res["highlighted"] += 1
+                    log("%s成功（新买卡）：%s" % ("顶贴" if kind == "bump" else "高亮", th))
+                else:
+                    attempts[tkey] = "use-failed"
+                    log("%s卡买了但没用上：%s" % (kind, act2.get("reason") or ""))
+            except WafBlocked:
+                attempts.pop(tkey, None)
+                raise
+            except Exception as e:  # noqa
+                attempts[tkey] = "error"
+                log("%s出错：%s" % (kind, str(e)[:60]))
+
+    res_wallet = None
+    try:
+        _, snap = fetch_home(client)
+        res_wallet = snap.get("wallet")
+    except WafBlocked:
+        raise
+    except Exception:  # noqa
+        pass
+    do_kind("bump", sc.get("auto_bump", False), list(sc.get("bump_threads") or []),
+            sc.get("bump_item_id", 17), sc.get("bump_item_cost", 100),
+            budget=sc.get("bump_budget_per_day", 100))
+    do_kind("highlight", sc.get("auto_highlight", False), list(sc.get("highlight_threads") or []),
+            sc.get("highlight_item_id", 9), sc.get("highlight_item_cost", 500),
+            budget=sc.get("highlight_budget_per_day", 500))
+    return res
+
+
+# ---- 转账 / 发金粒 ---------------------------------------------------------
+
+def _find_transfer_form(html, send_path):
+    """从转账页面里找出表单，并识别用户名 / 金额 / 附言字段名。"""
+    for action, method, fields, tag in iter_forms(html):
+        if method != "post":
+            continue
+        if send_path and send_path not in action and "send-credit" not in action and "transfer" not in action:
+            continue
+        names = [k for k, _ in fields]
+        user_f = next((k for k in names if k.lower() in (
+            "username", "user", "recipient", "to", "to_user", "user_id", "username_id")), None)
+        amt_f = next((k for k in names if k.lower() in (
+            "amount", "points", "credits", "value", "credit", "money")), None)
+        msg_f = next((k for k in names if k.lower() in (
+            "message", "comment", "note", "reason", "memo")), None)
+        if user_f and amt_f:
+            return {"action": action, "fields": fields, "user_field": user_f,
+                    "amount_field": amt_f, "message_field": msg_f, "tag": tag}
+    return None
+
+
+def do_transfer(client, cfg, to_user, amount, message=None, confirm=False):
+    """给站内用户转金粒。返回 dict（ok / message / to / amount）。
+
+    这是高风险写操作：调用方必须显式 confirm=True（CLI --yes / 面板输入确认）。
+    页面字段因 WAF 没抓到真实样本，这里按常见字段名自动识别（username/amount/
+    message 等），提交后检查错误提示和响应关键字；首次使用建议先手动转小额。
+    """
+    tc = cfg.get("transfer") or {}
+    send_path = resolve_site_url(tc.get("send_path") or "/credits/send-credit") or "/credits/send-credit"
+    try:
+        amount = float(amount)
+    except (TypeError, ValueError):
+        raise ValueError("金额要是数字")
+    if amount <= 0:
+        raise ValueError("金额要大于 0")
+    to_user = str(to_user or "").strip()
+    if not to_user:
+        raise ValueError("收款用户名不能为空")
+    if message is None:
+        message = tc.get("message") or ""
+    res = {"ok": False, "message": "", "to": to_user, "amount": amount, "form": None}
+    status, html = client.get(send_path)
+    if is_waf(status, html):
+        raise WafBlocked()
+    if status >= 400:
+        raise RuntimeError("转账页返回 HTTP %s" % status)
+    form = _find_transfer_form(html, send_path)
+    if not form:
+        res["message"] = "转账页没找到可用表单（可能没开支付密码或页面改版）"
+        return res
+    res["form"] = {"user_field": form["user_field"], "amount_field": form["amount_field"],
+                   "message_field": form["message_field"]}
+    if not confirm:
+        res["message"] = "未确认，没有提交转账"
+        return res
+    data = dict(form["fields"])
+    data[form["user_field"]] = to_user
+    data[form["amount_field"]] = ("%.2f" % amount).rstrip("0").rstrip(".")
+    if form["message_field"]:
+        data[form["message_field"]] = str(message)
+    human_pause(0.8, 2.0)
+    status, rh = client.post(resolve_site_url(form["action"]) or send_path, data, headers={
+        "Referer": BASE + send_path,
+        "X-Requested-With": "XMLHttpRequest",
+    })
+    if is_waf(status, rh):
+        raise WafBlocked()
+    err = _page_error(rh)
+    if err:
+        res["message"] = "转账失败：" + err
+        return res
+    ok = any(k in rh for k in ("转账成功", "已转账", "发送成功", "成功转"))
+    if not ok:
+        # 没明确错误也回查一次流水，看有没有新增的 transfer 事件
+        try:
+            rows = fetch_transactions(client, cfg, max_pages=1, stop_after=5)
+            top = rows[0] if rows else {}
+            if "transfer" in str(top.get("key") or "") and float(top.get("amount") or 0) < 0:
+                ok = True
+        except WafBlocked:
+            raise
+        except Exception:  # noqa
+            pass
+    res["ok"] = ok
+    res["message"] = "转账成功" if ok else "提交了转账表单，但没看到成功提示（可能余额不足/需要支付密码）"
+    return res
+
+
+def maybe_auto_transfer(client, cfg, state=None, wallet=None, on_msg=None):
+    """自动转账：默认关闭；开启后每天最多 max_per_day 次，按收款人列表轮换。"""
+    tc = cfg.get("transfer") or {}
+    res = {"ok": False, "skipped": True, "reason": "", "to": "", "amount": 0.0}
+    if not tc.get("auto_enabled", False):
+        res["reason"] = "未开启自动转账"
+        return res
+    recipients = [str(x).strip() for x in (tc.get("recipients") or []) if str(x).strip()]
+    if not recipients:
+        res["reason"] = "没有配置收款人"
+        return res
+    try:
+        amount = float(tc.get("amount") or 0)
+    except (TypeError, ValueError):
+        amount = 0
+    if amount <= 0:
+        res["reason"] = "转账金额未设置或不是正数"
+        return res
+    today = time.strftime("%Y-%m-%d")
+    if state is not None:
+        tr = state.setdefault("transfer_today", {"date": today, "count": 0, "cursor": 0})
+        if tr.get("date") != today:
+            state["transfer_today"] = {"date": today, "count": 0, "cursor": tr.get("cursor", 0)}
+            tr = state["transfer_today"]
+    else:
+        tr = {"date": today, "count": 0, "cursor": 0}
+    max_day = max(0, int(tc.get("max_per_day", 1) or 0))
+    if tr.get("count", 0) >= max_day:
+        res["reason"] = "今天自动转账次数已用完"
+        return res
+    if wallet is None:
+        try:
+            _, snap = fetch_home(client)
+            wallet = snap.get("wallet")
+        except WafBlocked:
+            raise
+        except Exception:  # noqa
+            wallet = None
+    reserve = float(tc.get("min_gold_reserve", 1000) or 0)
+    if wallet is not None and float(wallet) < amount + reserve:
+        res["reason"] = "钱包 %.2f 金粒，不够转 %.2f 且保留 %.0f" % (float(wallet), amount, reserve)
+        if on_msg:
+            on_msg("自动转账跳过：" + res["reason"])
+        return res
+    who = recipients[int(tr.get("cursor", 0)) % len(recipients)]
+    r = do_transfer(client, cfg, who, amount, confirm=True)
+    res.update(r)
+    res["skipped"] = False
+    if r.get("ok"):
+        tr["count"] = int(tr.get("count", 0)) + 1
+        tr["cursor"] = int(tr.get("cursor", 0)) + 1
+        if state is not None:
+            state["transfer_today"] = tr
+        if on_msg:
+            on_msg("自动转账成功：给 %s 转 %.2f 金粒" % (who, amount))
+    else:
+        if on_msg:
+            on_msg("自动转账没成：" + str(r.get("message") or ""))
+    return res
 
 
 # ---------------------------------------------------------------------------
@@ -1492,9 +3043,10 @@ def scan_red_packets(client, cfg, state, limit=None, on_msg=None):
                 raise WafBlocked()
             if st != 200:
                 continue
-            checked[url] = now
             claim = find_bonus_form(html)
             if not claim:
+                # 正常打开、确实没有可领表单，才记进「已检查」避免 6 小时内重复翻
+                checked[url] = now
                 continue
             title = _thread_title(html)
             human_pause(1.5, 4.5)
@@ -1505,6 +3057,9 @@ def scan_red_packets(client, cfg, state, limit=None, on_msg=None):
             msgs = rp.get("claim_message") or ["感谢楼主的红包！"]
             msg = random.choice(msgs)
             ok, amt = claim_red_packet(client, claim, url, msg)
+            # 请求已经真实发出并拿到页面（领到 / 已领完都算检查过）；
+            # 网络异常 / 超时 / WAF 不会走到这里，下一次巡检会重试。
+            checked[url] = now
             if ok:
                 item = {"url": url, "title": title or url, "amount": amt}
                 res["claimed"].append(item)
@@ -1588,18 +3143,24 @@ def do_water_reply(client, cfg, state, force=False):
     if is_waf(st, html):
         raise WafBlocked()
 
-    ok = msg[:10] in html
+    # 判断是否成功：错误响应里也会把刚提交的原文回显在 textarea 里，
+    # 所以不能只看「msg 在页面里」。先找错误块，再要求页面里有已发布帖子
+    # 的结构（<article class="message..."> 或 XenForo 的 message--sent 标记）。
     err = ""
-    if not ok:
-        em = re.search(r'blockMessage--error[^>]*>(.*?)</div>', html, re.S)
-        if em:
-            err = re.sub(r"<[^>]+>", " ", em.group(1))
-            err = re.sub(r"\s+", " ", err).strip()
+    em = re.search(r'blockMessage--error[^>]*>(.*?)</div>', html, re.S)
+    if em:
+        err = _unescape_text(em.group(1))
+    posted_marker = bool(re.search(r'<article\b[^>]*class="[^"]*message[^"]*"', html, re.I)
+                         or "message--sent" in html
+                         or "data-content=\"message\"" in html)
+    ok = (not err) and (msg[:10] in html) and posted_marker
     if ok:
         dates.append(today)
         state["water_last"] = time.time()
         used.append(msg)
         state["water_used"] = used[-used_keep:]
+    elif not err:
+        err = "提交后没看到已发布的回复，可能被审核 / 表单字段变了"
     return {"ok": ok, "message": msg, "error": err}
 
 
@@ -1770,7 +3331,14 @@ def do_online_beat(client, cfg, state, now=None):
 # ---------------------------------------------------------------------------
 
 def run_daily(cfg, state, emit=None, want_scan=True, want_water=True):
-    """签到 → 红包 → 水楼 → 存银行 → 在线心跳。返回战报 dict。"""
+    """每日流程：开场自动任务（VIP 续费）→ 签到 → 红包 → 水楼 → 存银行 → 商店/转账 → 在线心跳。
+
+    「开场自动任务」只在配置里明确打开时才动：
+      vip.auto_renew       到期前自动续 VIP（会花金粒，默认关）
+      transfer.auto_enabled 自动转账（会花金粒，默认关；在签到后、存银行前检查）
+      shop.enabled + auto_bump/auto_highlight 自动顶贴/高亮（默认关，在存银行后检查）
+    全部包在 try 里：自动任务出错不会挡住签到、红包这些主流程。
+    """
     emit = emit or (lambda s: None)
     rep = {
         "username": None, "signed": False, "sign_earned": 0.0,
@@ -1778,11 +3346,25 @@ def run_daily(cfg, state, emit=None, want_scan=True, want_water=True):
         "red_timed_out": False, "red_elapsed": 0.0,
         "water": None, "deposited": 0.0, "deposit_after": None,
         "rate": None, "wallet_after": None, "online": None,
+        "vip": None, "transfer": None, "shop": None,
         "date": time.strftime("%Y-%m-%d"), "ts": int(time.time()),
     }
     client = MineBBS(cfg)
     html, snap = fetch_home(client)
     rep["username"] = snap.get("username")
+
+    # 开场：VIP 到期前自动续费（在存银行之前判断，避免钱包被清空后不够续）
+    if (cfg.get("vip") or {}).get("auto_renew", False):
+        try:
+            vr = maybe_auto_renew_vip(client, cfg, state, wallet=snap.get("wallet"), on_msg=emit)
+            rep["vip"] = vr
+            if vr.get("renewed"):
+                html, snap = fetch_home(client)
+        except WafBlocked:
+            raise
+        except Exception as e:  # noqa
+            emit("VIP 自动续费出错：%s" % str(e)[:60])
+
     sign_reward = float((cfg.get("signin") or {}).get("reward", 50) or 0)
     if snap.get("signed"):
         emit("今日已签到")
@@ -1819,6 +3401,16 @@ def run_daily(cfg, state, emit=None, want_scan=True, want_water=True):
             rep["water"] = {"ok": False, "error": str(e)}
             emit(f"水楼出错：{e}")
 
+    # 自动转账放在存银行之前：钱包里的闲钱还在，转完再按保留零钱结算
+    if (cfg.get("transfer") or {}).get("auto_enabled", False):
+        try:
+            tr = maybe_auto_transfer(client, cfg, state, on_msg=emit)
+            rep["transfer"] = tr
+        except WafBlocked:
+            raise
+        except Exception as e:  # noqa
+            emit("自动转账出错：%s" % str(e)[:60])
+
     if (cfg.get("bank") or {}).get("auto_deposit", True):
         human_pause(0.8, 2.2)
         bk = do_deposit(client, cfg)
@@ -1830,6 +3422,17 @@ def run_daily(cfg, state, emit=None, want_scan=True, want_water=True):
             emit(f"存入银行 {rep['deposited']:,.2f} 金粒")
         else:
             emit("银行：钱包没余额可存")
+
+    # 工具商店自动顶贴 / 高亮（默认关；关了不会发任何购买请求）
+    if (cfg.get("shop") or {}).get("enabled", False) and (
+            (cfg.get("shop") or {}).get("auto_bump") or (cfg.get("shop") or {}).get("auto_highlight")):
+        try:
+            sr = maybe_auto_shop(client, cfg, state, on_msg=emit)
+            rep["shop"] = sr
+        except WafBlocked:
+            raise
+        except Exception as e:  # noqa
+            emit("工具商店自动任务出错：%s" % str(e)[:60])
 
     # 在线时长挂机：发一次心跳（失败不影响当天其他结果）
     if (cfg.get("online") or {}).get("enabled", True) and online_window(cfg)["online"]:
@@ -1855,6 +3458,8 @@ def run_daily(cfg, state, emit=None, want_scan=True, want_water=True):
         "signed": rep["signed"], "red_earned": rep["red_earned"],
         "deposited": rep["deposited"], "deposit_after": rep["deposit_after"],
         "water": bool(rep["water"] and rep["water"].get("ok")),
+        "vip_renewed": bool(rep.get("vip") and rep["vip"].get("renewed")),
+        "transferred": bool(rep.get("transfer") and rep["transfer"].get("ok")),
     })
     return rep
 
@@ -2031,6 +3636,9 @@ def read_key(timeout=None):
             if not r:
                 return None
         ch = _rd1()
+        if ch == "":
+            # 管道 / 终端被关掉时 EOF：当成 esc，让各菜单安全退出当前页
+            return "esc"
         if ch == "\x1b":
             r, _, _ = select.select([fd], [], [], 0.05)
             if r:
@@ -2063,7 +3671,7 @@ MENU = [
     ("一键执行", "签到·红包·存钱"),
     ("红包巡检", "搜帖领红包"),
     ("水楼回帖", "官方水楼一帖"),
-    ("账户概览", "余额·利息·流水"),
+    ("账户中心", "资产·账本·VIP·社区"),
     ("全自动守护", "开关·日志"),
     ("在线挂机", "挂着刷在线时长"),
     ("更新 Cookie", "换新 cookie"),
@@ -2082,6 +3690,27 @@ def ask_yn(prompt, default=True):
     if not ans:
         return default
     return ans in ("y", "yes", "是", "好", "1", "true")
+
+
+def read_clipboard():
+    """尽量读系统剪贴板：Termux 装了 termux-api 时用 termux-clipboard-get。
+
+    返回剪贴板文本（没装工具或读取失败返回空串）。面板里贴 Cookie 看不到
+    回显时，直接回车走这里最稳。
+    """
+    exe = shutil.which("termux-clipboard-get")
+    if not exe:
+        return ""
+    try:
+        out = subprocess.check_output([exe], timeout=3)
+        return out.decode("utf-8", "replace").strip()
+    except Exception:
+        return ""
+
+
+def _cookie_names_summary(pairs):
+    """给界面显示的 Cookie 字段摘要（只列字段名和个数，绝不显示值）。"""
+    return "已解析 %d 项：%s" % (len(pairs), ", ".join(sorted(pairs.keys())[:6]))
 
 
 def first_run_wizard(app):
@@ -2106,14 +3735,21 @@ def first_run_wizard(app):
         "请求只发往 minebbs.com",
     ], W))
     say()
-    say("  " + dim("把 Cookie 整串贴进来，回车确认（会完整显示出来，太长折行是正常的）"))
+    say("  " + dim("把 Cookie 整串贴进来，回车确认；贴完看不见/只看到空行也没关系，"))
+    say("  " + dim("后面会显示解析出哪些字段。Termux 可直接回车从剪贴板读取。"))
     try:
         raw = input("  Cookie ❯ ").strip()
     except (Exception, KeyboardInterrupt):
         return False
     if not raw:
+        raw = read_clipboard()
+        if raw:
+            say("  " + dim("已从剪贴板读取 %d 个字符" % len(raw)))
+    if not raw:
         return False
     pairs = App.parse_cookie_string(raw)
+    if pairs:
+        say("  " + dim(_cookie_names_summary(pairs)))
     if not pairs:
         step_fail("没解析出 cookie", "格式应该像 xf_user=...; xf_session=...")
         app._pause()
@@ -2145,6 +3781,10 @@ def first_run_wizard(app):
     app.client = cli
     app.snap = snap
     app.err = None
+    # 旧版这里继续改的是保存前的 cfg，最后 save_config(cfg) 会把新 Cookie 写丢。
+    # 统一改成在 trial（含新 Cookie）上改设置并落盘。
+    cfg = trial
+    save_config(cfg)
     say()
     step_ok("登录成功", snap.get("username") or "")
     say()
@@ -2162,9 +3802,12 @@ def first_run_wizard(app):
     try:
         ans = input("  5) 每日时段 07:30 11:30（回车默认）: ").strip()
         parts = ans.replace("-", " ").replace("~", " ").split()
-        if len(parts) == 2 and all(re.match(r"^\d{1,2}:\d{2}$", p) for p in parts):
-            cfg.setdefault("daemon", {})["window_start"] = parts[0]
-            cfg["daemon"]["window_end"] = parts[1]
+        if len(parts) == 2:
+            hs = normalize_hhmm(parts[0])
+            he = normalize_hhmm(parts[1])
+            if hs and he and hs != he:
+                cfg.setdefault("daemon", {})["window_start"] = hs
+                cfg["daemon"]["window_end"] = he
     except Exception:
         pass
     save_config(cfg)
@@ -2180,15 +3823,19 @@ class App:
     """交互面板：状态卡 + 9 个菜单项 + 键盘循环。"""
 
     def __init__(self):
-        """加载配置和状态；client / snap / bank / profile / err 等连上后再填。"""
+        """加载配置和状态；client / snap / bank / profile / vip / err 等连上后再填。"""
         self.cfg = load_config()
         self.state = load_state()
         self.client = None
         self.snap = None
         self.bank = None
         self.profile = {}
+        self.vip = None               # parse_vip() 的结果（账户中心 / VIP 页共用）
+        self.community = None         # 提醒 / 私信 / 我的资源（社区页懒加载）
         self.last_live = 0.0
         self.err = None
+        self.notice = ""              # 启动时自动任务留下的提示（如 VIP 自动续费成功）
+        self._vip_auto_done = False   # 本次运行是否已经检查过启动自动续费
 
     # ---- 初始连接 -------------------------------------------------------
     def _apply_bank_result(self, bk):
@@ -2225,8 +3872,57 @@ class App:
             pass
         return bk
 
+    def _fetch_vip(self):
+        """读一次 VIP 状态到 self.vip；WAF 上抛，其他失败保留旧值。"""
+        vc = self.cfg.get("vip") or {}
+        try:
+            st, html = self.client.get(str(vc.get("upgrades_path") or "/account/upgrades"))
+            if is_waf(st, html):
+                raise WafBlocked()
+            if st == 200:
+                self.vip = parse_vip(html)
+        except WafBlocked:
+            raise
+        except Exception:
+            pass
+        return self.vip
+
+    def _auto_vip_on_start(self, wallet=None):
+        """「开始的时候」检查一次 VIP 自动续费：只当天一次、默认关闭、余额不够不动。
+
+        bootstrap 会调用；返回 maybe_auto_renew_vip 的结果（没开 / 已检查过返回 None）。
+        """
+        if getattr(self, "_vip_auto_done", False):
+            return None
+        self._vip_auto_done = True
+        vc = self.cfg.get("vip") or {}
+        if not vc.get("auto_renew", False):
+            return None
+        self.state = load_state()
+        vr = None
+        try:
+            vr = maybe_auto_renew_vip(self.client, self.cfg, self.state, wallet=wallet, on_msg=None)
+            if vr.get("renewed"):
+                self.notice = "VIP 自动续费成功：" + str(vr.get("reason") or "")
+            elif vr.get("reason") and not vr.get("skipped"):
+                self.notice = "VIP 自动续费未完成：" + str(vr.get("reason") or "")
+            save_state(self.state)
+        except WafBlocked:
+            raise
+        except Exception:
+            pass
+        return vr
+
+    def _reload_after_vip(self):
+        """VIP 续费成功后同步首页 / 银行缓存，让面板余额立刻更新。"""
+        html, snap = fetch_home(self.client)
+        self.snap = snap
+        st, bh = self.client.get(bank_page_path(self.cfg))
+        if st == 200 and not is_waf(st, bh):
+            self.bank = parse_bank(bh)
+
     def bootstrap(self):
-        """连一次 MineBBS：拉首页 + 银行页，失败时把原因记在 self.err。"""
+        """连一次 MineBBS：首页 → 银行 → 启动自动任务（VIP 续费）→ 存闲钱 → VIP 状态 → 资料。"""
         screen_clear()
         say()
         say("  " + gradient("✦ MineBBS 金粒管家", GOLD, MINT) + dim(f"  v{VERSION}"))
@@ -2236,14 +3932,40 @@ class App:
             return
         try:
             self.client = MineBBS(self.cfg)
+            self.state = load_state()
             html, snap = spin("正在连接 MineBBS …", lambda: fetch_home(self.client))
             self.snap = snap
             self.err = None
+            bank_ok = False
             try:
                 st, bh = self.client.get(bank_page_path(self.cfg))
                 if not is_waf(st, bh) and st == 200:
                     self.bank = parse_bank(bh)
+                    bank_ok = True
+            except WafBlocked:
+                raise
+            except Exception:
+                pass
+            # 启动时的自动续费要先于「闲钱存银行」：不然钱包被清空就不够续费了
+            wallet_now = (self.bank or {}).get("wallet") if bank_ok else snap.get("wallet")
+            try:
+                vr = self._auto_vip_on_start(wallet=wallet_now if wallet_now is not None else snap.get("wallet"))
+                if vr and vr.get("renewed"):
+                    self._reload_after_vip()
+                    bank_ok = True
+            except WafBlocked:
+                raise
+            except Exception:
+                pass
+            if bank_ok:
+                try:
                     self._auto_sweep_bank()
+                except WafBlocked:
+                    raise
+                except Exception:
+                    pass
+            try:
+                self._fetch_vip()
             except WafBlocked:
                 raise
             except Exception:
@@ -2260,7 +3982,7 @@ class App:
             self.err = f"error: {e}"
 
     def refresh_quietly(self):
-        """主菜单空闲时的静默刷新：重新拉首页 / 银行 / 个人资料，失败只记原因不清屏。"""
+        """主菜单空闲时的静默刷新：重新拉首页 / 银行 / 个人资料 / VIP，失败只记原因不清屏。"""
         if not self.cfg.get("cookies"):
             return
         try:
@@ -2273,6 +3995,12 @@ class App:
                 if st == 200 and not is_waf(st, bh):
                     self.bank = parse_bank(bh)
                     self._auto_sweep_bank()
+            except WafBlocked:
+                raise
+            except Exception:
+                pass
+            try:
+                self._fetch_vip()
             except WafBlocked:
                 raise
             except Exception:
@@ -2351,6 +4079,13 @@ class App:
                 bits.append("在线 " + re.sub(r"\s+", "", str(p["online"])))
             if s.get("sign_count") is not None:
                 bits.append("已签 " + str(s["sign_count"]) + " 次")
+            unread = []
+            if s.get("alerts_unread"):
+                unread.append("提醒%d" % s["alerts_unread"])
+            if s.get("pm_unread"):
+                unread.append("私信%d" % s["pm_unread"])
+            if unread:
+                bits.append(" ".join(unread))
             if bits:
                 cl.append(row("资料", " · ".join(bits), MINT))
             ds = daemon_status()
@@ -2361,7 +4096,11 @@ class App:
                 on_txt = "挂机中"
             else:
                 on_txt = "挂机休息"
-            cl.append(row("状态", on_txt + " · " + ("守护运行中" if ds["running"] else "守护未启动"),
+            vip = getattr(self, "vip", None)
+            vip_txt = ""
+            if vip and vip.get("expires_ts") is not None:
+                vip_txt = (" · VIP剩%d天" % vip.get("days_left", 0)) if vip.get("active") else " · VIP已到期"
+            cl.append(row("状态", on_txt + " · " + ("守护运行中" if ds["running"] else "守护未启动") + vip_txt,
                           GREEN if ds["running"] else MINT))
             live = int((self.cfg.get("ui") or {}).get("live_refresh_seconds", 60) or 0)
             stamp = time.strftime("%H:%M:%S", time.localtime(self.last_live or time.time()))
@@ -2392,6 +4131,46 @@ class App:
             main.append(fg(cut("签到 · ○ 今日未签"), GOLD))
         if s.get("sign_count") is not None:
             main.append(row("本月", f"{s['sign_count']} 次 · 奖励 {fmt_money(s.get('month_reward'))} 金粒", GOLD))
+        # 钻石 / 紫水晶（首页货币菜单优先，读不到用个人主页字段兜底）
+        dia = s.get("diamonds")
+        cry = s.get("crystals")
+        if dia is None and p.get("diamonds"):
+            dia = p.get("diamonds")
+        if cry is None and p.get("crystals"):
+            cry = p.get("crystals")
+        if dia is not None or cry is not None:
+            others = "钻石 %s · 紫水晶 %s" % (
+                fmt_money(dia) if isinstance(dia, (int, float)) else (dia or "—"),
+                fmt_money(cry) if isinstance(cry, (int, float)) else (cry or "—"))
+            main.append(row("其他货币", others, BLUE))
+        vip = getattr(self, "vip", None)
+        if vip:
+            if vip.get("active"):
+                vtxt = "● 有效"
+                if vip.get("days_left") is not None:
+                    vtxt += " · 剩 %d 天" % vip["days_left"]
+                if vip.get("expires_text"):
+                    vtxt += " · 至 " + short_time(vip["expires_text"])
+            elif vip.get("expires_ts"):
+                vtxt = "○ 已到期 · " + short_time(vip.get("expires_text") or "")
+            else:
+                vtxt = "○ 未开通"
+            rem = vip_reminder(vip, self.cfg)
+            if rem and vip.get("active"):
+                main.append(row("VIP", vtxt, GOLD))
+                main.append(fg(cut("        " + rem), AMBER))
+            else:
+                main.append(row("VIP", vtxt, GREEN if vip.get("active") else DIMC))
+        unread = []
+        if s.get("alerts_unread") is not None:
+            unread.append("提醒 %d" % s["alerts_unread"])
+        if s.get("pm_unread") is not None:
+            unread.append("私信 %d" % s["pm_unread"])
+        if unread:
+            hot = bool(s.get("alerts_unread") or s.get("pm_unread"))
+            main.append(row("未读", " · ".join(unread), GOLD if hot else DIMC))
+        if getattr(self, "notice", ""):
+            main.append(fg(cut("提示 · " + self.notice), GREEN))
         if p.get("online"):
             main.append(row("资料", "在线 " + re.sub(r"\s+", "", str(p["online"])), MINT))
         community = []
@@ -2506,6 +4285,52 @@ class App:
             html, snap = spin("① 校验登录态 …", lambda: fetch_home(self.client))
             self.snap = snap
             step_ok("① 登录态有效", snap.get("username") or "")
+            # 开头先处理花钱的自动任务（默认关）：VIP 自动续费、自动转账。
+            try:
+                vr = self._auto_vip_on_start(wallet=snap.get("wallet"))
+                if vr and vr.get("renewed"):
+                    step_ok("VIP 自动续费成功", str(vr.get("reason") or "")[:28])
+                    self._reload_after_vip()
+                    html, snap = fetch_home(self.client)
+                    self.snap = snap
+                elif vr and vr.get("reason") and not vr.get("skipped"):
+                    step_ok("VIP 自动续费未完成", str(vr.get("reason") or "")[:28])
+            except WafBlocked:
+                raise
+            except Exception:
+                pass
+            if (self.cfg.get("transfer") or {}).get("auto_enabled", False):
+                try:
+                    tr = spin("自动转账 …", lambda: maybe_auto_transfer(
+                        self.client, self.cfg, self.state, wallet=self.snap.get("wallet")))
+                    if tr.get("ok"):
+                        step_ok("自动转账成功", "给 %s 转 %s 金粒" % (tr.get("to", ""), tr.get("amount", "")))
+                        html, snap = fetch_home(self.client)
+                        self.snap = snap
+                    elif tr.get("reason") and "未开启" not in str(tr.get("reason")):
+                        step_ok("自动转账跳过", str(tr.get("reason") or "")[:28])
+                    save_state(self.state)
+                except WafBlocked:
+                    raise
+                except Exception:
+                    pass
+            shop_cfg = self.cfg.get("shop") or {}
+            if shop_cfg.get("enabled", False) and (shop_cfg.get("auto_bump") or shop_cfg.get("auto_highlight")):
+                try:
+                    sr = spin("自动顶贴 / 高亮 …", lambda: maybe_auto_shop(
+                        self.client, self.cfg, self.state))
+                    done = int(sr.get("bumped", 0) or 0) + int(sr.get("highlighted", 0) or 0)
+                    if done:
+                        step_ok("自动顶贴 / 高亮", "完成 %d 项" % done)
+                        html, snap = fetch_home(self.client)
+                        self.snap = snap
+                    elif sr.get("reasons"):
+                        step_ok("自动顶贴 / 高亮跳过", str(sr["reasons"][0] or "")[:28])
+                    save_state(self.state)
+                except WafBlocked:
+                    raise
+                except Exception:
+                    pass
             if snap.get("signed"):
                 step_ok("② 今日已签到", f"今日 {snap.get('signed_count') or '?'} 人已签")
             else:
@@ -2720,229 +4545,821 @@ class App:
 
     # ---- 动作：账户概览 --------------------------------------------------
     def action_overview(self):
-        """菜单 04：动态账户看板 —— 定时自动刷新，q / 回车返回，r 立即刷新。"""
+        """菜单 04：账户中心（6 个分页的完整动态看板）。
+
+        分页：1 总览 / 2 账本 / 3 VIP / 4 社区 / 5 排行 / 6 商店。
+        键位：← → 或 1-6 切页；↑ ↓ 在排行页换榜；r 刷新当前页；
+             总览页 d 立刻存银行、w 从银行取款；
+             账本页 c 导出 CSV；VIP 页 v 开关自动续费、n 立刻尝试续费；
+             商店页 b 买商品（必须二次确认）；q / Esc / 回车返回主菜单。
+        总览页按 ui.live_refresh_seconds 自动刷新，其他分页按需拉取并缓存。
+        """
         screen_clear()
         say()
         if self.err:
             step_fail("先解决登录 / Cookie 问题", "")
             self._pause()
             return
+        W = ui_width()
+        cols = term_cols()
+        maxw = max(10, W - 4)
         ui_cfg = self.cfg.get("ui") or {}
         live_n = max(0, int(ui_cfg.get("live_refresh_seconds", 60) or 0))
-        meta = {"tx": [], "err": ""}
+        rank_keys = list((self.cfg.get("community") or {}).get("rank_keys") or ["brcb"])
+        if not rank_keys:
+            rank_keys = ["brcb"]
+        TABS = [("overview", "总览"), ("ledger", "账本"), ("vip", "VIP"),
+                ("community", "社区"), ("rank", "排行"), ("shop", "商店")]
+        meta = {
+            "tab": "overview", "loaded": set(), "err": "", "note": "",
+            "tx": [], "rows": [], "ledger": None, "export_path": "",
+            "rank": None, "rank_key": rank_keys[0], "shop": None, "inventory": None,
+            "last_fetch": 0.0, "comm": None,
+        }
 
-        def pull(first=False):
+        # ---- 各分页的数据加载（不发动画，safe_load 负责包 try / spin） ----
+        def _load_overview():
+            """总览：首页 + 银行（自动结算闲钱）+ VIP + 资料 + 最近流水。"""
+            cli = self.client
+            html, snap = fetch_home(cli)
+            self.snap = snap
+            try:
+                st, bh = cli.get(bank_page_path(self.cfg))
+                if st == 200 and not is_waf(st, bh):
+                    nb = parse_bank(bh)
+                    if nb.get("deposit") is not None:
+                        self.bank = nb
+            except WafBlocked:
+                raise
+            except Exception:
+                pass
+            try:
+                self._auto_sweep_bank()
+            except WafBlocked:
+                raise
+            except Exception:
+                pass
+            try:
+                self._fetch_vip()
+            except WafBlocked:
+                raise
+            except Exception:
+                pass
+            self.profile = fetch_profile(cli, self.cfg)
+            try:
+                meta["tx"] = get_transactions(cli, self.cfg)
+            except WafBlocked:
+                raise
+            except Exception:
+                meta["tx"] = []
+            try:
+                cli.sync_cookies()
+            except Exception:
+                pass
+
+        def _load_ledger():
+            """账本：翻 ledger.max_pages 页流水并汇总。"""
+            rows = fetch_transactions(self.client, self.cfg)
+            meta["rows"] = rows
+            meta["ledger"] = summarize_ledger(rows, self.cfg)
+
+        def _load_vip():
+            """VIP：重新解析兑换页。"""
+            vc = self.cfg.get("vip") or {}
+            st, html = self.client.get(str(vc.get("upgrades_path") or "/account/upgrades"))
+            if is_waf(st, html):
+                raise WafBlocked()
+            if st >= 400:
+                raise RuntimeError("兑换 VIP 页面返回 HTTP %s" % st)
+            self.vip = parse_vip(html)
+
+        def _load_community():
+            """社区：提醒、私信、我的资源（一次三页，各自容错）。"""
+            meta["comm"] = fetch_community(self.client, self.cfg)
+            self.community = meta["comm"]
+
+        def _load_rank():
+            """排行榜：所有榜前 5 + 当前榜单里我的排名。"""
+            meta["rank"] = fetch_leaderboard(
+                self.client, self.cfg, rank_key=meta["rank_key"], uid=cookie_uid(self.cfg))
+
+        def _load_shop():
+            """商店：在售商品 + 背包。"""
+            st, html = self.client.get("/tool-shop/")
+            if is_waf(st, html):
+                raise WafBlocked()
+            if st >= 400:
+                raise RuntimeError("工具商店返回 HTTP %s" % st)
+            meta["shop"] = parse_shop_items(html)
+            inv = []
+            try:
+                st2, ih = self.client.get("/tool-shop/inventory/")
+                if is_waf(st2, ih):
+                    raise WafBlocked()
+                if st2 == 200:
+                    inv = parse_inventory(ih)
+            except WafBlocked:
+                raise
+            except Exception:
+                inv = []
+            meta["inventory"] = inv
+
+        LOADERS = {"overview": _load_overview, "ledger": _load_ledger, "vip": _load_vip,
+                   "community": _load_community, "rank": _load_rank, "shop": _load_shop}
+        LABELS = dict(TABS)
+
+        def safe_load(tab, first=False):
+            """加载一个分页；失败把原因写 meta['err']，WAF / 登录失效写到 self.err。"""
             def work():
-                cli = self.client
-                html, snap = fetch_home(cli)
-                self.snap = snap
-                bank = {}
-                try:
-                    st, bh = cli.get(bank_page_path(self.cfg))
-                    if st == 200 and not is_waf(st, bh):
-                        bank = parse_bank(bh)
-                except WafBlocked:
-                    raise
-                except Exception:
-                    bank = self.bank or {}
-                self.bank = bank
-                try:
-                    self._auto_sweep_bank()
-                except Exception:
-                    pass
-                self.profile = fetch_profile(cli, self.cfg)
-                try:
-                    cli.sync_cookies()
-                except Exception:
-                    pass
-                try:
-                    meta["tx"] = get_transactions(cli, self.cfg)
-                except WafBlocked:
-                    raise
-                except Exception:
-                    meta["tx"] = []
-                return snap
-            if first:
-                return spin("正在读取账户 …", work)
-            return work()
+                LOADERS[tab]()
+                meta["loaded"].add(tab)
+                meta["last_fetch"] = time.time()
 
-        try:
-            pull(first=True)
-            self.err = None
-            self.last_live = time.time()
-        except WafBlocked:
-            self.err = "waf"
-            step_fail("被 WAF 拦了", "更新 Cookie")
-            self._pause()
-            return
-        except NotLoggedIn:
-            self.err = "login"
-            step_fail("登录态失效", "更新 Cookie")
-            self._pause()
-            return
-        except Exception as e:  # noqa
-            step_fail("出错了", str(e)[:40])
+            try:
+                if first:
+                    spin("正在读取%s …" % LABELS.get(tab, tab), work)
+                else:
+                    work()
+                meta["err"] = ""
+                return True
+            except WafBlocked:
+                self.err = "waf"
+                meta["err"] = "WAF 拦截，去更新 Cookie"
+                return False
+            except NotLoggedIn:
+                self.err = "login"
+                meta["err"] = "登录态失效，去更新 Cookie"
+                return False
+            except Exception as e:  # noqa
+                meta["err"] = str(e)[:60]
+                return False
+
+        def exit_if_auth():
+            """WAF / 登录失效时给提示并退回主菜单。返回 True 表示已退出。"""
+            if self.err == "waf":
+                step_fail("被 WAF 拦了", "更新 Cookie")
+                self._pause()
+                return True
+            if self.err == "login":
+                step_fail("登录态失效", "更新 Cookie")
+                self._pause()
+                return True
+            return False
+
+        if not safe_load("overview", first=True):
+            if exit_if_auth():
+                return
             self._pause()
             return
 
-        last_fetch = time.time()
+        # ---- 画面小组件 ----
+        def cut(t, n=None):
+            """截断纯文本到指定显示宽度。"""
+            return clip(str(t if t is not None else "—"), n or maxw)
 
-        def draw_board():
-            out = ["", "  " + gradient("✦ 账户概览", GOLD, MINT) + dim("   动态看板 · q 返回 · r 刷新"), ""]
-            W = ui_width()
-            maxw = max(10, W - 4)
+        def kv(k, v, color=MINT):
+            """一行「标签 + 值」，整行不超过 maxw。"""
+            l = clip(str(k), 8)
+            return fg(l, color) + "  " + cut(v, max(4, maxw - dw(l) - 3))
+
+        def line2(left, right, lcolor=None, rcolor=DIMC, lw=None):
+            """左对齐 + 右对齐的一行，总宽不超过 maxw。"""
+            r = clip(str(right), max(4, maxw // 2))
+            use = max(4, (lw or maxw) - dw(r) - 1)
+            l = clip(str(left), use)
+            padn = max(1, maxw - dw(l) - dw(r))
+            lt = fg(l, lcolor) if lcolor else l
+            rt = fg(r, rcolor) if rcolor else r
+            return lt + " " * padn + rt
+
+        def spark(vals, width=7):
+            """把 7 个净额画成 ▁▂▃▄▅▆▇█ 迷你柱状图（带正负色）。"""
+            blocks = "▁▂▃▄▅▆▇█"
+            vals = [float(x or 0) for x in vals][-width:]
+            if not vals:
+                return ""
+            mx = max(abs(x) for x in vals) or 1.0
+            out = ""
+            for x in vals:
+                idx = min(7, int(round((abs(x) / mx) * (len(blocks) - 1))))
+                ch = blocks[idx] if abs(x) > 0.0001 else "·"
+                out += fg(ch, GREEN if x >= 0 else RED)
+            return out
+
+        # ---- 各分页的 sections：[{title, lines}] ----
+        def sections_overview():
             s = self.snap or {}
             b = self.bank or {}
             p = self.profile or {}
-
-            def cut(t, n=None):
-                return clip(str(t), n or maxw)
-
-            def row(k, v, color=MINT):
-                l = clip(str(k), 10)
-                return fg(l, color) + "  " + cut(v, max(4, maxw - dw(l) - 3))
-
-            lines = []
+            v = getattr(self, "vip", None)
             uid = cookie_uid(self.cfg)
-            lines.append(row("用户名", (s.get("username") or "—") + (f"  UID {uid}" if uid else ""), MINT))
-            wallet = s.get("wallet")
-            deposit = b.get("deposit")
-            rate = b.get("rate") or 0
-            lines.append(row("钱包", f"{fmt_money(wallet)} 金粒", GOLD))
-            if deposit is not None:
-                lines.append(row("银行存款", f"{fmt_money(deposit)} 金粒", GOLD))
+            acc = [kv("账号", (s.get("username") or "—") + (" · UID %d" % uid if uid else ""), MINT)]
+            wallet, dep = s.get("wallet"), b.get("deposit")
+            if dep is not None:
+                acc.append(kv("资产", "钱包 %s · 银行 %s 金粒" % (fmt_money(wallet), fmt_money(dep)), GOLD))
                 if isinstance(wallet, (int, float)):
-                    lines.append(row("总资产", f"{fmt_money(float(wallet) + float(deposit))} 金粒", GOLD))
+                    acc.append(kv("总资产", "%s 金粒" % fmt_money(float(wallet) + float(dep)), GOLD))
+                rate = b.get("rate") or 0
                 if rate:
-                    lines.append(row("每日利息", f"{rate}% · +{float(deposit) * float(rate) / 100:.2f}/天", GOLD))
-                if b.get("last_interest"):
-                    lines.append(row("上次结息", short_time(b["last_interest"]), DIMC))
-            if s.get("signed"):
-                t = "✓ 今日已完成"
-                if s.get("signed_count"):
-                    t += f" · {s['signed_count']} 人已签"
-                lines.append(row("签到", t, GREEN))
+                    tail = ""
+                    if b.get("last_interest"):
+                        tail = " · 结息 " + short_time(b["last_interest"])
+                    acc.append(kv("利息", "%s%% · +%.2f 金粒/天%s" % (rate, float(dep) * float(rate) / 100, tail), GOLD))
             else:
-                lines.append(row("签到", "○ 今日未签", GOLD))
+                acc.append(kv("钱包", "%s 金粒" % fmt_money(wallet), GOLD))
+            dia = s.get("diamonds")
+            cry = s.get("crystals")
+            if dia is None and p.get("diamonds"):
+                dia = p.get("diamonds")
+            if cry is None and p.get("crystals"):
+                cry = p.get("crystals")
+            if dia is not None or cry is not None:
+                acc.append(kv("货币", "钻石 %s · 紫水晶 %s" % (
+                    fmt_money(dia) if isinstance(dia, (int, float)) else (dia or "—"),
+                    fmt_money(cry) if isinstance(cry, (int, float)) else (cry or "—")), BLUE))
+            sg = ("✓ 已签" if s.get("signed") else "○ 未签")
+            if s.get("signed_count"):
+                sg += " %s人" % s["signed_count"]
             if s.get("sign_count") is not None:
-                lines.append(row("本月签到", f"{s['sign_count']} 次 · 奖励 {fmt_money(s.get('month_reward'))} 金粒", GOLD))
+                mr = s.get("month_reward")
+                mrt = fmt_money(mr).replace(".00", "") if isinstance(mr, (int, float)) else str(mr)
+                sg += " · 本月%s次/%s" % (s["sign_count"], mrt)
+            acc.append(kv("签到", sg, GREEN if s.get("signed") else GOLD))
+            if v:
+                if v.get("active"):
+                    vt = "● 有效"
+                    if v.get("days_left") is not None:
+                        vt += " · %d天" % v["days_left"]
+                    if v.get("expires_text"):
+                        vt += " · 至 " + short_time(v["expires_text"])
+                    acc.append(kv("VIP", vt, GREEN))
+                elif v.get("expires_ts"):
+                    acc.append(kv("VIP", "○ 已到期 · " + short_time(v.get("expires_text") or ""), GOLD))
+                rem = vip_reminder(v, self.cfg)
+                if rem:
+                    acc.append(fg(cut("        " + rem), AMBER))
+            un = []
+            if s.get("alerts_unread") is not None:
+                un.append("提醒 %d" % s["alerts_unread"])
+            if s.get("pm_unread") is not None:
+                un.append("私信 %d" % s["pm_unread"])
+            if un:
+                acc.append(kv("未读", " · ".join(un), GOLD if (s.get("alerts_unread") or s.get("pm_unread")) else DIMC))
+            prof = []
             if p.get("online"):
-                lines.append(row("在线时长", p["online"], MINT))
+                prof.append("在线 " + re.sub(r"\s+", "", str(p["online"])))
             if p.get("joined"):
-                lines.append(row("注册时间", p["joined"], MINT))
-            community = []
+                prof.append("注册 " + p["joined"])
+            if prof:
+                acc.append(kv("资料", " · ".join(prof), MINT))
+            comm = []
             if p.get("messages"):
-                community.append("发帖 " + p["messages"])
+                comm.append("发帖 " + str(p["messages"]))
             if p.get("resources"):
-                community.append("资源 " + p["resources"])
+                comm.append("资源 " + str(p["resources"]))
             if p.get("likes"):
-                community.append("获赞 " + p["likes"])
-            if community:
-                lines.append(row("社区", " · ".join(community), MINT))
-            pts = []
-            if p.get("points"):
-                pts.append(p["points"] + " 分")
-            if p.get("crystals"):
-                pts.append("紫水晶 " + p["crystals"])
-            if pts:
-                lines.append(row("积分", " · ".join(pts), MINT))
-            coll = []
-            if p.get("diamonds"):
-                coll.append("钻石 " + p["diamonds"])
-            if p.get("medals"):
-                coll.append("勋章 " + p["medals"])
-            if coll:
-                lines.append(row("收藏", " · ".join(coll), MINT))
-            out.append(hbox("账户", lines, W))
-            out.append("")
+                comm.append("获赞 " + str(p["likes"]))
+            if comm:
+                acc.append(kv("社区", " · ".join(comm), MINT))
+            if getattr(self, "notice", ""):
+                acc.append(fg(cut("提示 · " + self.notice), GREEN))
 
             ds = daemon_status()
             st = load_state()
             today = time.strftime("%Y-%m-%d")
             red_today = sum(float(x.get("amount", 0)) for x in st.get("red_claimed", [])
                             if time.strftime("%Y-%m-%d", time.localtime(float(x.get("ts", 0)))) == today)
-            dlines = []
+            dyn = []
             on_cfg = self.cfg.get("online") or {}
             if not on_cfg.get("enabled", True):
-                dlines.append(row("在线", "○ 未开启", DIMC))
+                dyn.append(kv("在线", "○ 未开启", DIMC))
             elif online_window(self.cfg)["online"]:
                 nxt = st.get("online_next")
-                dlines.append(row("在线", "● 挂机中" + (f" · 下次 {_fmt_clock(nxt)}" if nxt else ""), GREEN))
+                dyn.append(kv("在线", "● 挂机中" + (" · 下次 %s" % _fmt_clock(nxt) if nxt else ""), GREEN))
             else:
                 win = online_window(self.cfg)
-                dlines.append(row("在线", "◌ 休息中 · " + _fmt_clock(win.get("next_online")) + " 再上", DIMC))
-            if ds["running"]:
-                dlines.append(row("守护", f"● 运行中 · pid {ds['pid']}", GREEN))
-            else:
-                dlines.append(row("守护", "○ 未运行", DIMC))
-            dlines.append(row("下次每日", fmt_ts(ds.get("next_daily")), MINT))
-            dlines.append(row("下次巡检", fmt_ts(ds.get("next_scan")), MINT))
+                dyn.append(kv("在线", "◌ 休息中 · %s 再上" % _fmt_clock(win.get("next_online")), DIMC))
+            dyn.append(kv("守护", ("● 运行中 · pid %s" % ds["pid"]) if ds.get("running") else "○ 未运行",
+                          GREEN if ds.get("running") else DIMC))
+            dyn.append(kv("日程", "每日 %s · 巡检 %s" % (fmt_ts(ds.get("next_daily")), fmt_ts(ds.get("next_scan"))), MINT))
+            if st.get("last_daily"):
+                dyn.append(kv("上次每日", fmt_ts(st.get("last_daily")), DIMC))
             if ds.get("last_error"):
-                dlines.append(row("上次出错", str(ds["last_error"])[:30], RED))
-            dlines.append(row("今日红包", (f"+{red_today:.2f} 金粒" if red_today else "0"), GREEN if red_today else DIMC))
-            stamp = time.strftime("%H:%M:%S", time.localtime(last_fetch))
-            dlines.append(row("最近更新", stamp + (f" · 每 {live_n}s 自动刷新" if live_n else " · r 刷新"), DIMC))
-            out.append(hbox("动态", dlines, W))
-            tx = meta.get("tx") or []
-            if tx:
-                out.append("")
-                tlines = []
-                for t in tx[:5]:
-                    sign = fg(f"{t['amount']:+.2f}", GREEN if t["amount"] > 0 else RED)
-                    tlines.append(f"{pad(clip(t['event'], 10), 10)} {pad(sign, 10)} {dim(short_time(t['time']))}")
-                out.append(hbox("最近金粒流水", tlines, W))
+                dyn.append(kv("上次出错", str(ds["last_error"])[:36], RED))
+            dyn.append(kv("今日红包", ("+%.2f 金粒" % red_today) if red_today else "0", GREEN if red_today else DIMC))
+            stamp = time.strftime("%H:%M:%S", time.localtime(meta["last_fetch"] or time.time()))
+            dyn.append(kv("最近更新", stamp + (" · 每 %ds 自动刷新" % live_n if live_n else " · r 刷新"), DIMC))
+            secs = [("账户", acc), ("动态", dyn)]
+            if meta["tx"]:
+                tl = []
+                for t in meta["tx"][:5]:
+                    ev = clip(t.get("event") or "—", 8)
+                    amt = float(t.get("amount") or 0)
+                    atxt = clip("%+.2f" % amt, 8)
+                    tl.append(pad(ev, 8) + " " + fg(pad(atxt, 8), GREEN if amt >= 0 else RED)
+                              + " " + dim(short_time(t.get("time") or "")))
+                secs.append(("最近金粒流水", tl))
+            return secs
+
+        def sections_ledger():
+            led = meta["ledger"]
+            rows = meta["rows"]
+            if not led:
+                return [("积分账本", [dim("还没拉取到流水")])]
+            secs = []
+            lk = self.cfg.get("ledger") or {}
+            sum_lines = [
+                kv("范围", "最近 %d 条流水 · 最多翻 %s 页" % (
+                    led.get("count", 0), lk.get("max_pages", 3)), DIMC),
+                kv("总收支", "收入 +%.2f · 支出 -%.2f" % (led["total_in"], led["total_out"]), MINT),
+                kv("净增", "%+.2f 金粒" % led["net"], GREEN if led["net"] >= 0 else RED),
+                kv("今日", "+%.2f / -%.2f" % (led["today_in"], led["today_out"]), GOLD),
+                kv("本月", "+%.2f / -%.2f" % (led["month_in"], led["month_out"]), GOLD),
+            ]
+            nights = [d["net"] for d in led.get("recent7", [])]
+            if nights:
+                last_net = nights[-1]
+                sum_lines.append("近7日 " + spark(nights) + "  今日 " + fg(
+                    "%+.2f" % last_net, GREEN if last_net >= 0 else RED))
+            if meta.get("export_path"):
+                sum_lines.append(fg(cut("已导出 " + meta["export_path"]), GREEN))
+            secs.append(("汇总", sum_lines))
+            ev_lines = []
+            for e in (led.get("by_event") or [])[:6]:
+                nm = clip(e["event"], 8)
+                val = clip("%+.2f" % e["total"], 10)
+                ev_lines.append(fg(pad(nm, 8), MINT) + dim(" %d次 " % e["count"]) +
+                                fg(pad(val, 10), GREEN if e["total"] >= 0 else RED))
+            if not ev_lines:
+                ev_lines = [dim("（没有流水）")]
+            secs.append(("按事件汇总", ev_lines))
+            sale_lines = []
+            for so in (led.get("sales") or [])[:5]:
+                right = "%d笔 +%.2f" % (so["count"], so["revenue"])
+                sale_lines.append(line2(so["name"], right, MINT, GREEN))
+            if not sale_lines:
+                sale_lines = [dim("最近几页里没有资源销售记录")]
+            secs.append(("资源销售", sale_lines))
+            if rows:
+                tail = []
+                for r in rows[:8]:
+                    ev = clip(r.get("event") or "—", 8)
+                    amt = float(r.get("amount") or 0)
+                    atxt = clip("%+.2f" % amt, 8)
+                    tail.append(pad(ev, 8) + " " + fg(pad(atxt, 8), GREEN if amt >= 0 else RED)
+                                + " " + dim(short_time(r.get("time") or "")))
+                secs.append(("流水明细（最近 8 条）", tail))
+            return secs
+
+        def sections_vip():
+            v = getattr(self, "vip", None) or {}
+            vc = self.cfg.get("vip") or {}
+            if not v:
+                return [("VIP 会员", [dim("还没读取到 VIP 状态，按 r 重试")])]
+            lines = []
+            if v.get("active"):
+                lines.append(kv("状态", "● 有效中", GREEN))
+            elif v.get("expires_ts"):
+                lines.append(kv("状态", "○ 已到期", RED))
+            else:
+                lines.append(kv("状态", "○ 未开通 / 页面没有记录", DIMC))
+            if v.get("name"):
+                lines.append(kv("套餐", v["name"] + (" · 升级 ID %s" % v["upgrade_id"] if v.get("upgrade_id") else ""), MINT))
+            if v.get("expires_text"):
+                lines.append(kv("到期", v["expires_text"], GOLD))
+            if v.get("days_left") is not None:
+                dl = v["days_left"] if v.get("active") else 0
+                lines.append(kv("剩余", "%d 天" % dl, GREEN if dl > 1 else AMBER))
+            cost = v.get("cost") or vc.get("cost_gold", 1000)
+            lines.append(kv("续费价", "%s 金粒 / 月" % fmt_money(float(cost)), GOLD))
+            auto_on = bool(vc.get("auto_renew", False))
+            lines.append(kv("自动续费", "● 已开启" if auto_on else "○ 已关闭（默认）", GREEN if auto_on else DIMC))
+            lines.append(kv("续费窗口", "剩 ≤ %s 天；续后保留 ≥ %s 金粒" % (
+                vc.get("renew_days_before", 2), fmt_money(float(vc.get("min_gold_reserve", 100) or 0))), MINT))
+            rem = vip_reminder(v, self.cfg)
+            if rem:
+                lines.append(fg(cut("提醒 " + rem), AMBER))
+            wallet = (self.snap or {}).get("wallet")
+            if isinstance(wallet, (int, float)):
+                lines.append(kv("钱包", "%s 金粒%s" % (
+                    fmt_money(wallet),
+                    "（够续费）" if wallet >= float(cost) + float(vc.get("min_gold_reserve", 100) or 0)
+                    else "（不够：续费需 %s + 保留 %s）" % (
+                        fmt_money(float(cost)), fmt_money(float(vc.get("min_gold_reserve", 100) or 0)))),
+                    GREEN if wallet >= float(cost) else GOLD))
+            if v.get("purchase_url"):
+                lines.append(kv("入口", v["purchase_url"], MINT))
+            secs = [("VIP 会员", lines)]
+            note = [
+                "开启自动续费后，面板启动和每日流程开头会检查一次。",
+                "有效期内兑换页没有续费按钮时只记录原因，不会乱提交；",
+                "到期当天页面给出购买入口，才会花金粒续一个月。",
+                "站点每日 VIP 登录奖励在访问首页时自动到账，不需要额外操作。",
+            ]
+            secs.append(("说明", [dim(cut(x)) for x in note]))
+            return secs
+
+        def sections_community():
+            cm = meta.get("comm")
+            if cm is None:
+                return [("社区动态", [dim("还没拉取到社区数据")])]
+            secs = []
+            al = cm.get("alerts") or []
+            if al:
+                lines = []
+                for a in al[:8]:
+                    mark = "●" if a.get("unread") else "○"
+                    txt = "%s %s%s" % (mark, a.get("title") or "提醒",
+                                       (" · " + a["time"]) if a.get("time") else "")
+                    lines.append(fg(cut(txt), GOLD if a.get("unread") else MINT))
+                secs.append(("提醒（最近 %d 条）" % len(al), lines))
+            else:
+                err = (cm.get("errors") or {}).get("alerts")
+                secs.append(("提醒", [dim(cut("（没有提醒可显示%s）" % ("，" + err if err else "，或页面结构没解析出条目")))]))
+            dms = cm.get("dms") or []
+            if dms:
+                lines = []
+                for d in dms[:8]:
+                    txt = ("● " if d.get("unread") else "○ ") + (d.get("title") or "私信")
+                    if d.get("time"):
+                        txt += " · " + d["time"]
+                    lines.append(fg(cut(txt), GOLD if d.get("unread") else MINT))
+                secs.append(("私信（最近 %d 条）" % len(dms), lines))
+            else:
+                err = (cm.get("errors") or {}).get("dms")
+                secs.append(("私信", [dim(cut("（没有私信可显示%s）" % ("，" + err if err else "，或页面结构没解析出条目")))]))
+            rs = cm.get("resources") or []
+            if rs:
+                secs.append(("我的资源（%d 个）" % len(rs),
+                             [fg(cut("• " + r["title"]), MINT) for r in rs[:10]]))
+            else:
+                err = (cm.get("errors") or {}).get("resources")
+                secs.append(("我的资源", [dim(cut("（没解析到资源%s）" % ("：" + err if err else "，可能页面结构变了")))]))
+            return secs
+
+        def sections_rank():
+            rk = meta.get("rank")
+            keys = rank_keys
+            cur_key = meta.get("rank_key") or keys[0]
+            if cur_key not in keys:
+                cur_key = keys[0]
+            idx = keys.index(cur_key)
+            if not rk:
+                return [("排行榜", [dim("还没拉取到榜单，按 r 重试")])]
+            boards = rk.get("boards") or {}
+            board = boards.get(cur_key) or {}
+            title = board.get("title") or cur_key
+            lines = [fg(cut("榜单 %d/%d · %s（↑↓ 换榜）" % (idx + 1, len(keys), title)), GOLD)]
+            top = board.get("top") or []
+            if not top:
+                lines.append(dim("（这个榜没解析出成员）"))
+            for it in top[:5]:
+                val = clip(str(it.get("value") or ""), max(4, min(14, maxw - 10)))
+                rank_no = int(it.get("rank") or 0)
+                col = (GOLD, BLUE, AMBER)[rank_no - 1] if 1 <= rank_no <= 3 else MINT
+                nm_w = max(4, maxw - dw(val) - 5)
+                lines.append(fg("#%d" % rank_no, col) + " " + pad(clip(it.get("name") or "—", nm_w), nm_w)
+                             + " " + dim(val))
+            my = rk.get("my_rank")
+            if my:
+                lines.append(fg(cut("我的排名：第 %d 名 · %s" % (my["rank"], my.get("value") or "")), GREEN))
+            else:
+                lines.append(dim(cut("我的排名：" + (rk.get("reason") or "没翻到（可能未登录或未上榜）"))))
+            secs = [("排行榜", lines)]
+            all_names = []
+            for k in keys[:8]:
+                b = boards.get(k)
+                if b:
+                    all_names.append("%s(%s)" % (b.get("title") or k, k))
+            if all_names:
+                secs.append(("全部榜单", [dim(cut(" · ".join(all_names)))]))
+            return secs
+
+        def sections_shop():
+            goods = meta.get("shop")
+            inv = meta.get("inventory")
+            if goods is None:
+                return [("工具商店", [dim("还没拉取到商品列表，按 r 重试")])]
+            secs = []
+            if inv:
+                secs.append(("背包", [fg(cut("• " + (x.get("title") or "道具")), MINT) for x in inv[:6]]))
+            else:
+                secs.append(("背包", [dim("（空背包，或页面没解析出条目）")]))
+            gl = []
+            for it in goods[:10]:
+                price = fmt_money(it.get("price")) if it.get("price") is not None else "—"
+                right = "%s %s" % (price, it.get("currency") or "")
+                extra = ""
+                if it.get("stock"):
+                    extra = " 库存" + str(it["stock"])
+                txt = line2("#%d %s%s" % (it["id"], it.get("title") or "", extra), right, MINT, GOLD)
+                gl.append(txt)
+            if not gl:
+                gl = [dim("（没解析到在售商品）")]
+            secs.append(("在售商品（前 10 个）", gl))
+            secs.append(("提示", [dim(cut("b 买商品会真实花金粒/紫水晶/钻石，提交前会再确认一次。")),
+                                dim(cut("常买：17 金粒顶贴卡 100 金粒；9 蓝高亮卡 500 金粒。")),
+                                dim(cut("自动顶贴/高亮在偏好设置里另有开关，默认关闭。"))]))
+            return secs
+
+        SECTIONS = {"overview": sections_overview, "ledger": sections_ledger, "vip": sections_vip,
+                    "community": sections_community, "rank": sections_rank, "shop": sections_shop}
+
+        def hint_for(tab):
+            full = {
+                "overview": "←→/1-6 切页 · d 存钱 · w 取款 · r 刷新 · q 返回",
+                "ledger": "←→/1-6 切页 · c 导出 CSV · r 重算 · q 返回",
+                "vip": "←→/1-6 切页 · v 自动续费 · n 立即续费 · r 刷新 · q 返回",
+                "community": "←→/1-6 切页 · r 刷新 · q 返回",
+                "rank": "←→/1-6 切页 · ↑↓ 换榜 · r 刷新 · q 返回",
+                "shop": "←→/1-6 切页 · b 买商品 · r 刷新 · q 返回",
+            }[tab]
+            short = {
+                "overview": "←→ 切页 · d 存钱 · w 取款 · r 刷新 · q 返回",
+                "ledger": "←→ 切页 · c 导出 · r 刷新 · q 返回",
+                "vip": "←→ 切页 · v 自动续费 · n 续费 · q 返回",
+                "community": "←→ 切页 · r 刷新 · q 返回",
+                "rank": "←→ 切页 · ↑↓ 换榜 · r 刷新 · q 返回",
+                "shop": "←→ 切页 · b 买商品 · r 刷新 · q 返回",
+            }[tab]
+            return full if dw(full) <= cols - 2 else short
+
+        def draw():
+            tab = meta["tab"]
+            out = ["", "  " + gradient("✦ 账户中心", GOLD, MINT) + dim("  v%s" % VERSION)]
+            # 分页条：选中的用金底黑字，其余变暗
+            tab_parts = []
+            for i, (key, label) in enumerate(TABS):
+                txt = "%d%s" % (i + 1, label)
+                if key == tab:
+                    tab_parts.append(style(txt, FG_SEL, BG_SEL, b=True))
+                else:
+                    tab_parts.append(dim(txt))
+            bar = " ".join(tab_parts)
+            if dw(bar) > W:
+                bar = " ".join(("%d%s" % (i + 1, lb)) if key == tab else ("%d%s" % (i + 1, lb[0]))
+                                for i, (key, lb) in enumerate(TABS))
+            out.append("  " + bar)
+            if meta.get("note"):
+                out.append("  " + fg(cut(meta["note"], maxw), GREEN))
             if meta.get("err"):
-                out.append("")
-                out.append("  " + fg(clip("刷新失败：" + meta["err"], W - 2), RED))
+                out.append("  " + fg(cut("读取失败：" + meta["err"], maxw), RED))
             out.append("")
-            out.append("  " + dim("q / 回车返回 · r 立即刷新"))
+            header_len = len(out)
+            footer = ["  " + dim(clip(hint_for(tab), max(8, cols - 2))), ""]
+            max_total = max(14, term_rows() - 1)
+            remaining = max_total - header_len - len(footer)
+            secs = SECTIONS[tab]()
+            for title, lines in secs:
+                if remaining < 4:
+                    break
+                room = remaining - 3  # 盒子上/下边框 + 空行
+                shown = lines
+                if len(lines) > room:
+                    keep = max(1, room - 1)
+                    shown = lines[:keep] + [dim("… 还有 %d 行（放大终端或减少数据）" % (len(lines) - keep))]
+                out.append(hbox(title, shown, W))
+                out.append("")
+                remaining -= len(shown) + 3
+            out.extend(footer)
             draw_frame(out)
 
-        while True:
+        # ---- 交互循环 ----
+        cur = "overview"
+        cur_idx = 0
+
+        def refresh_current(first=False):
+            """刷新当前分页；遇到 WAF / 登录失效返回 False 并由调用方退出。"""
+            ok = safe_load(cur, first=first)
+            if self.err in ("waf", "login"):
+                return False
+            return ok
+
+        def switch_to(new_idx):
+            """切换分页；第一次进入某分页时带转圈加载。返回 False 表示要退出。"""
+            nonlocal cur, cur_idx
+            cur_idx = new_idx % len(TABS)
+            cur = TABS[cur_idx][0]
+            meta["tab"] = cur
+            meta["note"] = ""
+            meta["err"] = ""
+            if cur not in meta["loaded"]:
+                if not safe_load(cur, first=True):
+                    if exit_if_auth():
+                        return False
+            return True
+
+        def ask(prompt):
+            """在整帧界面里临时读一行输入（Ctrl+C 返回空串）；提示太长就按屏宽截断。"""
             try:
-                draw_board()
+                return input("  " + clip(prompt, max(8, term_cols() - 6))).strip()
+            except (Exception, KeyboardInterrupt):
+                return ""
+
+        while True:
+            if self.err in ("waf", "login"):
+                exit_if_auth()
+                return
+            try:
+                draw()
             except Exception as e:  # noqa
-                step_fail("画看板出错", str(e)[:40])
+                step_fail("画账户中心出错", str(e)[:40])
                 self._pause()
                 return
             key = None
-            need_refresh = False
             try:
-                while True:
-                    wait = None
-                    if live_n > 0:
-                        remain = live_n - (time.time() - last_fetch)
-                        if remain <= 0:
-                            need_refresh = True
-                            break
-                        wait = remain
-                    key = read_key(timeout=wait)
-                    if key is not None:
-                        break
+                if cur == "overview" and live_n > 0:
+                    remain = live_n - (time.time() - (meta["last_fetch"] or 0))
+                    if remain <= 0:
+                        if not refresh_current(False):
+                            exit_if_auth()
+                            return
+                        continue
+                    key = read_key(timeout=remain)
+                    if key is None:
+                        continue
+                else:
+                    key = read_key(timeout=None)
             except KeyboardInterrupt:
                 return
-            if key in ("q", "enter", "esc"):
+            if key is None:
+                continue
+            if key in ("q", "esc", "enter"):
                 return
+            if key == "k":
+                key = "up"
+            elif key == "j":
+                key = "down"
+            if key in ("left", "right"):
+                if not switch_to(1 if key == "right" else -1):
+                    return
+                continue
+            if len(str(key)) == 1 and str(key) in "123456":
+                if not switch_to(int(key) - 1):
+                    return
+                continue
             if key == "r":
-                need_refresh = True
-            elif key is not None:
+                if not refresh_current(False):
+                    exit_if_auth()
+                    return
                 continue
-            if not need_refresh:
+            # ---- 各分页的专属按键 ----
+            if cur == "overview" and key == "d":
+                try:
+                    bk = spin("把闲钱存进银行 …", lambda: do_deposit(self.client, self.cfg, force=True))
+                    self._apply_bank_result(bk)
+                    try:
+                        self.client.sync_cookies()
+                    except Exception:
+                        pass
+                    if bk.get("deposited", 0) > 0:
+                        meta["note"] = "已存银行 +%.2f · 存款 %s · 钱包 %s" % (
+                            bk["deposited"], fmt_money(bk.get("deposit_after")), fmt_money(bk.get("wallet_after")))
+                    else:
+                        meta["note"] = "钱包没有超过保留零钱的可存金额"
+                except WafBlocked:
+                    self.err = "waf"
+                    exit_if_auth()
+                    return
+                except Exception as e:  # noqa
+                    meta["note"] = "存银行没成：" + str(e)[:50]
+                refresh_current(False)
                 continue
-            try:
-                pull()
-                meta["err"] = ""
-                self.err = None
-            except WafBlocked:
-                meta["err"] = "WAF 拦截，去更新 Cookie"
-                self.err = "waf"
-            except NotLoggedIn:
-                meta["err"] = "登录态失效，去更新 Cookie"
-                self.err = "login"
-            except Exception as e:  # noqa
-                meta["err"] = str(e)[:40]
-            last_fetch = time.time()
-            self.last_live = last_fetch
+            if cur == "overview" and key == "w":
+                raw = ask("从银行取多少金粒到钱包（整数，留空取消）：")
+                if not raw:
+                    continue
+                try:
+                    amt = float(raw)
+                except ValueError:
+                    meta["note"] = "取款金额要是数字"
+                    continue
+                if amt <= 0:
+                    meta["note"] = "取款金额要大于 0"
+                    continue
+                dep_now = (self.bank or {}).get("deposit")
+                if dep_now is not None and amt > float(dep_now):
+                    meta["note"] = "存款只有 %s，取不出 %s" % (fmt_money(dep_now), fmt_money(amt))
+                    continue
+                if not ask_yn("确定从银行取 %s 金粒到钱包？" % fmt_money(amt), True):
+                    continue
+                try:
+                    wr = spin("取款中 …", lambda: do_withdraw(self.client, self.cfg, amt))
+                    try:
+                        self.client.sync_cookies()
+                    except Exception:
+                        pass
+                    if wr.get("wallet_after") is not None and isinstance(self.snap, dict):
+                        self.snap["wallet"] = wr["wallet_after"]
+                    if wr.get("deposit_after") is not None and isinstance(self.bank, dict):
+                        self.bank["deposit"] = wr["deposit_after"]
+                    meta["note"] = "已取款 %.2f 金粒 · 存款 %s · 钱包 %s" % (
+                        wr.get("withdrawn", 0), fmt_money(wr.get("deposit_after")), fmt_money(wr.get("wallet_after")))
+                except WafBlocked:
+                    self.err = "waf"
+                    exit_if_auth()
+                    return
+                except Exception as e:  # noqa
+                    meta["note"] = "取款没成：" + str(e)[:50]
+                refresh_current(False)
+                continue
+            if cur == "ledger" and key == "c":
+                rows = meta.get("rows") or []
+                if not rows:
+                    meta["note"] = "还没有流水可导出"
+                    continue
+                try:
+                    path = export_ledger_csv(rows, self.cfg)
+                    meta["export_path"] = path
+                    meta["note"] = "已导出 %d 条流水 → %s" % (len(rows), path)
+                except Exception as e:  # noqa
+                    meta["note"] = "导出失败：" + str(e)[:50]
+                continue
+            if cur == "vip" and key == "v":
+                vc = self.cfg.setdefault("vip", {})
+                on = bool(vc.get("auto_renew", False))
+                if not on:
+                    cost = (self.vip or {}).get("cost") or vc.get("cost_gold", 1000)
+                    reserve = vc.get("min_gold_reserve", 100)
+                    days = vc.get("renew_days_before", 2)
+                    msg = ("开启后：面板启动和每日流程开头检查一次，VIP 剩余 ≤ %s 天且页面有购买入口时，"
+                           "自动花约 %s 金粒续一个月，钱包至少保留 %s 金粒。确定开启？" % (
+                               days, fmt_money(float(cost)), fmt_money(float(reserve))))
+                    if not ask_yn(msg, False):
+                        continue
+                    vc["auto_renew"] = True
+                    self._vip_auto_done = False
+                    meta["note"] = "VIP 自动续费已开启（下次启动 / 每日流程开头生效）"
+                else:
+                    vc["auto_renew"] = False
+                    meta["note"] = "VIP 自动续费已关闭"
+                try:
+                    save_config(self.cfg)
+                except Exception as e:  # noqa
+                    meta["note"] = "保存配置失败：" + str(e)[:50]
+                continue
+            if cur == "vip" and key == "n":
+                v = getattr(self, "vip", None) or {}
+                vc = self.cfg.get("vip") or {}
+                cost = float(v.get("cost") or vc.get("cost_gold", 1000) or 1000)
+                reserve = float(vc.get("min_gold_reserve", 100) or 0)
+                wallet = (self.snap or {}).get("wallet")
+                if isinstance(wallet, (int, float)) and wallet < cost + reserve:
+                    meta["note"] = "钱包 %s 金粒不够：续费要 %s，且保留 %s" % (
+                        fmt_money(wallet), fmt_money(cost), fmt_money(reserve))
+                    continue
+                if not ask_yn("现在尝试续费 VIP（约 %s 金粒）？页面没有购买入口时会跳过" % fmt_money(cost), False):
+                    continue
+                try:
+                    vr = spin("检查 / 提交 VIP 续费 …", lambda: do_vip_renew(self.client, self.cfg, force=True))
+                    meta["note"] = ("续费成功：" if vr.get("renewed") else "没续成：") + str(vr.get("reason") or "")
+                    if vr.get("renewed"):
+                        self._reload_after_vip()
+                    try:
+                        self.client.sync_cookies()
+                    except Exception:
+                        pass
+                except WafBlocked:
+                    self.err = "waf"
+                    exit_if_auth()
+                    return
+                except Exception as e:  # noqa
+                    meta["note"] = "续费出错：" + str(e)[:50]
+                refresh_current(False)
+                continue
+            if cur == "rank" and key in ("up", "down"):
+                idx = rank_keys.index(meta["rank_key"]) if meta["rank_key"] in rank_keys else 0
+                idx = (idx + (1 if key == "down" else -1)) % len(rank_keys)
+                meta["rank_key"] = rank_keys[idx]
+                refresh_current(False)
+                continue
+            if cur == "shop" and key == "b":
+                raw = ask("要买的商品 ID（如 17 金粒顶贴卡 / 9 蓝高亮卡，留空取消）：")
+                if not raw or not raw.isdigit():
+                    if raw:
+                        meta["note"] = "商品 ID 要是数字"
+                    continue
+                sid = int(raw)
+                item = next((x for x in (meta.get("shop") or []) if x.get("id") == sid), None)
+                desc = ("%s，价格约 %s %s" % (item["title"], fmt_money(item.get("price")),
+                                             item.get("currency") or "") if item else "商品 #%d" % sid)
+                if not ask_yn("确认花货币购买 %s？买错不退" % desc, False):
+                    continue
+                try:
+                    br = spin("提交购买 …", lambda: do_buy_item(self.client, self.cfg, sid, confirm=True))
+                    meta["note"] = ("购买成功：" if br.get("ok") else "没买成：") + str(br.get("message") or "")
+                    try:
+                        self.client.sync_cookies()
+                    except Exception:
+                        pass
+                except WafBlocked:
+                    self.err = "waf"
+                    exit_if_auth()
+                    return
+                except Exception as e:  # noqa
+                    meta["note"] = "购买出错：" + str(e)[:50]
+                refresh_current(False)
+                continue
 
     # ---- 动作：全自动守护 ------------------------------------------------
     def action_daemon(self):
@@ -3139,7 +5556,7 @@ class App:
 
     # ---- 动作：更新 cookie ------------------------------------------------
     def action_cookie(self):
-        """菜单 07：粘贴整串 Cookie，验证成功才保存（失败保留原配置）。"""
+        """菜单 07：粘贴整串 Cookie（或直接回车读剪贴板），验证成功才保存到 config.json。"""
         screen_clear()
         say()
         say("  " + gradient("🍪 更新登录 Cookie", GOLD, MINT))
@@ -3155,13 +5572,19 @@ class App:
             " 4. 复制 Request Headers 里的 Cookie",
             "手机：用抓包 / 能看请求头的浏览器",
             "（形如 xf_user=...; sl-session=...）",
+            "Termux：装 termux-api 后可直接回车读剪贴板",
         ]))
         say()
-        say("  贴完整串 Cookie，回车确认（粘贴后会整串显示出来，太长折行是正常的；Ctrl+C 取消）：")
+        say("  贴完整串 Cookie，回车确认；贴完看着是空的也没事，")
+        say("  下一步会显示解析到哪些字段。空着回车 = 从剪贴板读取，Ctrl+C 取消：")
         try:
             raw = input("  ❯ ").strip()
         except (Exception, KeyboardInterrupt):
             return
+        if not raw:
+            raw = read_clipboard()
+            if raw:
+                say("  " + dim("已从剪贴板读取 %d 个字符" % len(raw)))
         if not raw:
             return
         pairs = self.parse_cookie_string(raw)
@@ -3169,6 +5592,7 @@ class App:
             step_fail("没解析出 cookie", "格式应该像 a=b; c=d")
             self._pause()
             return
+        say("  " + dim(_cookie_names_summary(pairs)))
         trial = copy.deepcopy(self.cfg)
         tc = dict(self.cfg.get("cookies") or {})
         tc.update(pairs)
@@ -3177,11 +5601,14 @@ class App:
         try:
             html, snap = spin("验证新 Cookie …", lambda: fetch_home(cli))
             cli.sync_cookies()
+            # 关键：不管服务端有没有续期 Set-Cookie，都要把用户刚贴的新 Cookie 落盘
+            save_config(trial)
             self.cfg = trial
             self.client = cli
             self.snap = snap
             self.err = None
-            step_ok("验证通过", f"已登录：{snap['username']}")
+            self._vip_auto_done = False
+            step_ok("验证通过并已保存", f"已登录：{snap['username']} · 字段 {len(tc)} 项")
         except WafBlocked:
             self.err = "waf"
             step_fail("还是被 WAF 拦", "需要带上新过验证的 sl_jwt_session / sl-session")
@@ -3212,13 +5639,13 @@ class App:
     def action_settings(self):
         """菜单 08：常用参数的开关和数值，改完立刻 save_config 落盘。
 
-        只放最常用的 12 项；其余 60 多项参数直接改 config.json，
-        或用 `python3 minebbs_auto.py config` 看每项的说明。
+        分成三组：日常（1-12）、花钱的自动任务（13-16，默认关）、账本/排行（17-18）。
+        其余参数直接改 config.json，或用 `python3 minebbs_auto.py config` 看说明。
         """
         while True:
             screen_clear()
             say()
-            say("  " + gradient("✦ 偏好设置", GOLD, MINT))
+            say("  " + gradient("✦ 偏好设置", GOLD, MINT) + dim("   改完立刻保存"))
             say()
             c = self.cfg
             bk = c.get("bank", {})
@@ -3226,7 +5653,12 @@ class App:
             rp = c.get("red_packet", {})
             dm = c.get("daemon", {})
             on = c.get("online", {})
-            rows = [
+            vc = c.setdefault("vip", {})
+            tc = c.setdefault("transfer", {})
+            sc = c.setdefault("shop", {})
+            lk = c.setdefault("ledger", {})
+            cm = c.setdefault("community", {})
+            daily = [
                 f"1) 自动存银行     {onoff(bk.get('auto_deposit', True))}",
                 f"2) 存银行留零钱   {fg(fmt_money(float(bk.get('deposit_reserve', 0))), GOLD)} 金粒",
                 f"3) 水楼回帖       {onoff(wr.get('enabled', True))}" + dim(f"  每天最多 {wr.get('daily_max', 1)} 帖"),
@@ -3242,11 +5674,26 @@ class App:
                    if on.get("enabled", True) else ""),
                 f"12) 单轮巡检上限  {fg(str(rp.get('scan_timeout_seconds', 60)), GOLD)} 秒",
             ]
-            say(hbox("现在的设置", rows))
+            auto_rows = [
+                f"13) VIP 自动续费  {onoff(vc.get('auto_renew', False))}"
+                + dim(f"  剩≤{vc.get('renew_days_before', 2)}天 · 约{vc.get('cost_gold', 1000)}金粒"),
+                f"14) 自动转账      {onoff(tc.get('auto_enabled', False))}"
+                + dim(f"  {tc.get('amount', 0)}金粒 × {tc.get('max_per_day', 1)}次/天"),
+                f"15) 自动顶贴      {onoff(sc.get('enabled', False) and sc.get('auto_bump', False))}"
+                + dim(f"  商品#{sc.get('bump_item_id', 17)} · 预算{sc.get('bump_budget_per_day', 100)}/天"),
+                f"16) 自动高亮      {onoff(sc.get('enabled', False) and sc.get('auto_highlight', False))}"
+                + dim(f"  商品#{sc.get('highlight_item_id', 9)} · 预算{sc.get('highlight_budget_per_day', 500)}/天"),
+            ]
+            data_rows = [
+                f"17) 账本翻页数    {fg(str(lk.get('max_pages', 3)), GOLD)} 页",
+                f"18) 查排名翻页    {fg(str(cm.get('rank_max_pages', 6)), GOLD)} 页",
+            ]
+            say(hbox("日常", daily))
+            say(hbox("自动任务（会花金粒，默认关）", auto_rows))
+            say(hbox("账本 / 排行", data_rows))
             say()
-            say("  更多参数直接改 config.json")
-            say("  在线挂机的上下线计划在菜单 06 里改")
-            say("  说明：python3 minebbs_auto.py config")
+            say("  " + dim("13-16 打开后会真实花金粒；收款人/主题列表改 config.json"))
+            say("  " + dim("更多参数：python3 minebbs_auto.py config"))
             say()
             say("  输入要改的编号（回车返回）")
             try:
@@ -3272,9 +5719,17 @@ class App:
             elif choice == "5":
                 s = input("  例如 07:30 11:30 ：").strip().replace("-", " ").replace("~", " ")
                 parts = s.split()
-                if len(parts) == 2 and all(re.match(r"^\d{1,2}:\d{2}$", p) for p in parts):
-                    dm["window_start"], dm["window_end"] = parts
-                    save_config(c)
+                if len(parts) == 2:
+                    ws, we = normalize_hhmm(parts[0]), normalize_hhmm(parts[1])
+                    if ws and we and ws != we:
+                        dm["window_start"], dm["window_end"] = ws, we
+                        save_config(c)
+                    else:
+                        step_fail("时间不对", "要 HH:MM，且在 00:00~23:59 之间")
+                        self._pause()
+                else:
+                    step_fail("格式不对", "例如：07:30 11:30")
+                    self._pause()
             elif choice == "6":
                 try:
                     v = int(float(input("  随机延时上限（秒，0~3600）：").strip() or "0"))
@@ -3295,6 +5750,9 @@ class App:
                 if len(parts) == 2 and all(p.isdigit() for p in parts) and int(parts[0]) <= int(parts[1]):
                     dm["scan_min_minutes"], dm["scan_max_minutes"] = int(parts[0]), int(parts[1])
                     save_config(c)
+                else:
+                    step_fail("格式不对", "两个数字，前小后大，例如 45 110")
+                    self._pause()
             elif choice == "9":
                 try:
                     v = int(float(input("  每轮最多检查几个帖子（1~60）：").strip() or "16"))
@@ -3305,9 +5763,14 @@ class App:
             elif choice == "10":
                 s = input("  静默时段，如 00:30 07:00：").strip().replace("-", " ").replace("~", " ")
                 parts = s.split()
-                if len(parts) == 2 and all(re.match(r"^\d{1,2}:\d{2}$", p) for p in parts):
-                    dm["quiet_start"], dm["quiet_end"] = parts
-                    save_config(c)
+                if len(parts) == 2:
+                    qs, qe = normalize_hhmm(parts[0]), normalize_hhmm(parts[1])
+                    if qs and qe:
+                        dm["quiet_start"], dm["quiet_end"] = qs, qe
+                        save_config(c)
+                    else:
+                        step_fail("时间不对", "要 HH:MM，且在 00:00~23:59 之间")
+                        self._pause()
             elif choice == "11":
                 on["enabled"] = not on.get("enabled", True)
                 save_config(c)
@@ -3315,6 +5778,85 @@ class App:
                 try:
                     v = int(float(input("  单轮巡检最多多少秒（5~600，0 = 不限）：").strip() or "60"))
                     rp["scan_timeout_seconds"] = 0 if v <= 0 else max(5, min(600, v))
+                    save_config(c)
+                except ValueError:
+                    pass
+            elif choice == "13":
+                if not vc.get("auto_renew", False):
+                    cost = vc.get("cost_gold", 1000)
+                    reserve = vc.get("min_gold_reserve", 100)
+                    msg = ("开启后：启动/每日开头检查，剩 ≤ %s 天且有购买入口时自动花约 %s 金粒续费，"
+                           "钱包保留 ≥ %s 金粒。确定开启？" % (vc.get("renew_days_before", 2), cost, reserve))
+                    if not ask_yn(msg, False):
+                        continue
+                    vc["auto_renew"] = True
+                    self._vip_auto_done = False
+                else:
+                    vc["auto_renew"] = False
+                save_config(c)
+            elif choice == "14":
+                if not tc.get("auto_enabled", False):
+                    rec = tc.get("recipients") or []
+                    amt = tc.get("amount") or 0
+                    if not rec or float(amt or 0) <= 0:
+                        step_fail("先配置收款人和金额", "改 config.json 的 transfer.recipients / transfer.amount")
+                        self._pause()
+                        continue
+                    msg = "开启后每日流程开头会给 %s 转 %s 金粒（每天最多 %s 次）。确定开启？" % (
+                        "、".join(map(str, rec[:3])), amt, tc.get("max_per_day", 1))
+                    if not ask_yn(msg, False):
+                        continue
+                    tc["auto_enabled"] = True
+                else:
+                    tc["auto_enabled"] = False
+                save_config(c)
+            elif choice == "15":
+                cur_on = bool(sc.get("enabled", False) and sc.get("auto_bump", False))
+                if not cur_on:
+                    if not sc.get("bump_threads"):
+                        step_fail("先配置要顶的主题", "改 config.json 的 shop.bump_threads（主题 URL 或 slug）")
+                        self._pause()
+                        continue
+                    msg = "开启后会自动买顶贴卡（约 %s 金粒/张，每日预算 %s）并使用。确定开启？" % (
+                        sc.get("bump_item_cost", 100), sc.get("bump_budget_per_day", 100))
+                    if not ask_yn(msg, False):
+                        continue
+                    sc["enabled"] = True
+                    sc["auto_bump"] = True
+                else:
+                    sc["auto_bump"] = False
+                    if not sc.get("auto_highlight", False):
+                        sc["enabled"] = False
+                save_config(c)
+            elif choice == "16":
+                cur_on = bool(sc.get("enabled", False) and sc.get("auto_highlight", False))
+                if not cur_on:
+                    if not sc.get("highlight_threads"):
+                        step_fail("先配置要高亮的主题", "改 config.json 的 shop.highlight_threads")
+                        self._pause()
+                        continue
+                    msg = "开启后会自动买高亮卡（约 %s 金粒/张，每日预算 %s）并使用。确定开启？" % (
+                        sc.get("highlight_item_cost", 500), sc.get("highlight_budget_per_day", 500))
+                    if not ask_yn(msg, False):
+                        continue
+                    sc["enabled"] = True
+                    sc["auto_highlight"] = True
+                else:
+                    sc["auto_highlight"] = False
+                    if not sc.get("auto_bump", False):
+                        sc["enabled"] = False
+                save_config(c)
+            elif choice == "17":
+                try:
+                    v = int(float(input("  统计账本时最多翻几页（1~30）：").strip() or "3"))
+                    lk["max_pages"] = max(1, min(30, v))
+                    save_config(c)
+                except ValueError:
+                    pass
+            elif choice == "18":
+                try:
+                    v = int(float(input("  查我的排名最多翻几页（1~30）：").strip() or "6"))
+                    cm["rank_max_pages"] = max(1, min(30, v))
                     save_config(c)
                 except ValueError:
                     pass
@@ -3471,13 +6013,24 @@ def daemon_status():
     }
 
 
+def normalize_hhmm(text):
+    """把「8:5」「08:05」这类时间规范成 HH:MM；不是合法时刻返回空串。"""
+    m = re.match(r"^\s*(\d{1,2})\s*[:：]\s*(\d{1,2})\s*$", str(text or ""))
+    if not m:
+        return ""
+    h, mi = int(m.group(1)), int(m.group(2))
+    if not (0 <= h <= 23 and 0 <= mi <= 59):
+        return ""
+    return "%02d:%02d" % (h, mi)
+
+
 def _min_of(hhmm):
     """「07:30」→ 450（从 0 点起的分钟数）；解析失败返回 0。"""
-    try:
-        h, m = str(hhmm).split(":")
-        return int(h) * 60 + int(m)
-    except Exception:
+    norm = normalize_hhmm(hhmm)
+    if not norm:
         return 0
+    h, m = norm.split(":")
+    return int(h) * 60 + int(m)
 
 
 def _d_get(cfg, key, default):
@@ -3728,11 +6281,18 @@ def daemon_start():
         popen_kw["creationflags"] = 0x00000008 | 0x00000200  # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
     else:
         popen_kw["start_new_session"] = True
-    p = subprocess.Popen(
-        cmd,
-        stdout=logf, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
-        env=env, cwd=APP_DIR, **popen_kw,
-    )
+    try:
+        subprocess.Popen(
+            cmd,
+            stdout=logf, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+            env=env, cwd=APP_DIR, **popen_kw,
+        )
+    finally:
+        # 子进程已经继承日志 fd，父进程这份要关掉，否则每次 start 漏一个句柄
+        try:
+            logf.close()
+        except Exception:
+            pass
     wait = max(1.0, float(_d_get(load_config(), "start_timeout_seconds", 6) or 6))
     for _ in range(max(1, int(wait / 0.3))):
         time.sleep(0.3)
@@ -3929,6 +6489,421 @@ def _autostart_path(kind):
     return ""
 
 
+def cmd_withdraw(args):
+    """`withdraw 100` / `withdraw --all`：从银行取款回钱包（必须 --yes 才提交）。"""
+    cfg = load_config()
+    if not args.yes and not args.dry_run:
+        say("取款会把银行里的金粒放回钱包；确认请在命令后加 --yes（先用 --dry-run 检查也可以）")
+        return 1
+    if args.amount is None and not args.all:
+        say("写金额或 --all，例如：withdraw 100 --yes / withdraw --all --yes")
+        return 1
+    if args.amount is not None and args.all:
+        say("金额和 --all 二选一")
+        return 1
+    client = MineBBS(cfg)
+    try:
+        amount = args.amount
+        if args.all:
+            st, bh = client.get(bank_page_path(cfg))
+            if is_waf(st, bh):
+                raise WafBlocked()
+            if st >= 400:
+                raise RuntimeError("银行页返回 HTTP %s" % st)
+            bank = parse_bank(bh)
+            if bank.get("deposit") is None:
+                say("✗ 银行页没解析到当前存款")
+                return 1
+            amount = math.floor(float(bank["deposit"]))
+            if amount <= 0:
+                say("银行里没有可取的整数金粒（存款 %s）" % fmt_money(bank["deposit"]))
+                return 0
+        res = spin("取款 %s 金粒 …" % fmt_money(amount),
+                   lambda: do_withdraw(client, cfg, amount, check_only=args.dry_run))
+        client.sync_cookies()
+        if res.get("skipped"):
+            say("跳过：" + str(res.get("reason") or ""))
+            return 0
+        if args.dry_run:
+            say("✓ " + str(res.get("reason") or "检查通过"))
+            say("  存款 %s · 钱包 %s（未提交）" % (fmt_money(res.get("deposit_before")), fmt_money(res.get("wallet_before"))))
+            return 0
+        say("✓ 已取款 %s 金粒 · 存款 %s → %s · 钱包 %s" % (
+            fmt_money(res.get("withdrawn")), fmt_money(res.get("deposit_before")),
+            fmt_money(res.get("deposit_after")), fmt_money(res.get("wallet_after"))))
+        return 0
+    except WafBlocked:
+        say("✗ 被 WAF 拦住（更新 cookie）")
+        return 2
+    except ValueError as e:
+        say("✗ " + str(e))
+        return 1
+    except Exception as e:  # noqa
+        say(f"✗ 取款失败：{e}")
+        return 1
+
+
+def cmd_ledger(args):
+    """`ledger [--pages N] [--csv]`：统计金粒流水、资源销售，可导出 CSV。"""
+    cfg = load_config()
+    client = MineBBS(cfg)
+    try:
+        rows = spin("翻金粒流水 …", lambda: fetch_transactions(client, cfg, max_pages=args.pages))
+        client.sync_cookies()
+        summ = summarize_ledger(rows, cfg)
+        csv_path = None
+        if args.csv:
+            csv_path = export_ledger_csv(rows, cfg, args.out or None)
+        if args.json:
+            say(json.dumps({"summary": summ, "rows": rows, "csv": csv_path}, ensure_ascii=False, indent=2))
+            return 0
+        say("金粒账本：共 %d 条金粒流水" % summ["count"])
+        say("  收入 %s · 支出 %s · 净 %+.2f" % (fmt_money(summ["total_in"]), fmt_money(summ["total_out"]), summ["net"]))
+        say("  今日 +%s / -%s · 本月 +%s / -%s" % (
+            fmt_money(summ["today_in"]), fmt_money(summ["today_out"]),
+            fmt_money(summ["month_in"]), fmt_money(summ["month_out"])))
+        if summ["by_event"]:
+            say()
+            say("按事件（前 8 个）：")
+            for e in summ["by_event"][:8]:
+                say("  %-12s %3d 笔  净 %+.2f" % (str(e["event"])[:12], e["count"], e["total"]))
+        if summ["sales"]:
+            say()
+            say("资源销售（前 6 个）：")
+            for x in summ["sales"][:6]:
+                say("  %-24s %2d 笔  +%.2f 金粒" % (str(x["name"])[:24], x["count"], x["revenue"]))
+        say()
+        say("最近 7 天净收入：" + "  ".join(
+            "%s %+.2f" % (d["date"][5:], d["net"]) for d in summ["recent7"]))
+        if csv_path:
+            say("已导出 CSV：" + csv_path)
+        return 0
+    except WafBlocked:
+        say("✗ 被 WAF 拦住（更新 cookie）")
+        return 2
+    except Exception as e:  # noqa
+        say(f"✗ 出错：{e}")
+        return 1
+
+
+def cmd_rank(args):
+    """`rank [--key brcb] [--me]`：看排行榜；--me 查自己排名。"""
+    cfg = load_config()
+    client = MineBBS(cfg)
+    uid = cookie_uid(cfg)
+    try:
+        key = args.key
+        res = fetch_leaderboard(client, cfg, rank_key=key, uid=uid if key else None)
+        boards = res.get("boards") or {}
+        if args.me and not key:
+            chosen = "brcb" if "brcb" in boards else (next(iter(boards), None))
+            if chosen:
+                key = chosen
+                res = fetch_leaderboard(client, cfg, rank_key=key, uid=uid)
+        client.sync_cookies()
+        if args.json:
+            say(json.dumps(res, ensure_ascii=False, indent=2))
+            return 0
+        if not boards:
+            say("排行榜页没解析到榜单（可能页面改版或被限制）")
+        for k, b in boards.items():
+            say("%s（key=%s）" % (b.get("title") or k, k))
+            for it in b.get("top", []):
+                mark = "  ← 我" if uid and int(it.get("uid") or 0) == int(uid) else ""
+                say("  #%-2d %-18s %s%s" % (it.get("rank", 0), str(it.get("name") or "")[:18],
+                                            it.get("value") or "", mark))
+        if key:
+            my = res.get("my_rank")
+            if my:
+                say()
+                say("我的 %s 排名：第 %s 名 · %s" % (my.get("title") or key, my.get("rank"), my.get("value") or ""))
+            else:
+                say()
+                say("我的排名：" + (res.get("reason") or "没找到"))
+        elif args.me and not uid:
+            say("没从 Cookie 里读出 UID，没法查自己排名")
+        return 0
+    except WafBlocked:
+        say("✗ 被 WAF 拦住（更新 cookie）")
+        return 2
+    except Exception as e:  # noqa
+        say(f"✗ 出错：{e}")
+        return 1
+
+
+def cmd_vip(args):
+    """`vip [--auto on|off] [--renew [--force] [--dry-run] --yes]`：VIP 状态与续费。"""
+    cfg = load_config()
+    vc = cfg.setdefault("vip", {})
+    if args.auto:
+        vc["auto_renew"] = (args.auto == "on")
+        save_config(cfg)
+        say("VIP 自动续费：" + ("已开启" if vc["auto_renew"] else "已关闭") + "（配置已保存）")
+    client = MineBBS(cfg)
+    try:
+        path = str(vc.get("upgrades_path") or "/account/upgrades")
+        st, html = client.get(path)
+        if is_waf(st, html):
+            raise WafBlocked()
+        if st >= 400:
+            raise RuntimeError("兑换页返回 HTTP %s" % st)
+        vip = parse_vip(html)
+        rem = vip_reminder(vip, cfg)
+        if args.json and not args.renew:
+            say(json.dumps({"vip": vip, "reminder": rem, "auto_renew": vc.get("auto_renew", False)},
+                           ensure_ascii=False, indent=2))
+            client.sync_cookies()
+            return 0
+        say("VIP 状态：" + ("有效" if vip.get("active") else ("已过期" if vip.get("expired") else "未开通/没读到")))
+        if vip.get("name"):
+            say("  会员：" + vip["name"])
+        if vip.get("expires_text"):
+            days = vip.get("days_left")
+            say("  到期：%s%s" % (vip["expires_text"], ("（剩 %d 天）" % days) if days is not None else ""))
+        if vip.get("cost") is not None:
+            say("  续费价：%s 金粒/月" % fmt_money(vip["cost"]))
+        say("  页面有续费入口：" + ("是" if vip.get("renewable") else "否（到期后才出现）"))
+        say("  自动续费：" + ("开启" if vc.get("auto_renew", False) else "关闭"))
+        if rem:
+            say("  提醒：" + rem)
+        if args.renew:
+            if not args.yes and not args.dry_run:
+                say("续费会花金粒；确认请加 --yes（或先用 --dry-run 检查）")
+                return 1
+            r = spin("尝试续费 VIP …", lambda: do_vip_renew(client, cfg, force=args.force, dry_run=args.dry_run))
+            client.sync_cookies()
+            if args.json:
+                say(json.dumps(r, ensure_ascii=False, indent=2))
+                return 0
+            if args.dry_run and r.get("would_renew"):
+                say("✓ 可以续费：%s（dry-run，未提交）" % r.get("purchase_url"))
+                return 0
+            if r.get("renewed"):
+                say("✓ 续费成功：" + str(r.get("reason") or ""))
+                return 0
+            say("跳过/未续费：" + str(r.get("reason") or ""))
+            return 0 if r.get("skipped") else 1
+        return 0
+    except WafBlocked:
+        say("✗ 被 WAF 拦住（更新 cookie）")
+        return 2
+    except Exception as e:  # noqa
+        say(f"✗ 出错：{e}")
+        return 1
+
+
+def cmd_shop(args):
+    """`shop list|inventory|buy <id> [--yes]`：看工具商店、背包，或买指定商品。"""
+    cfg = load_config()
+    act = args.action or "list"
+    client = MineBBS(cfg)
+    try:
+        if act in ("list", "inventory"):
+            path = "/tool-shop/" if act == "list" else "/tool-shop/inventory/"
+            st, html = client.get(path)
+            if is_waf(st, html):
+                raise WafBlocked()
+            if st >= 400:
+                raise RuntimeError("页面返回 HTTP %s" % st)
+            if act == "list":
+                items = parse_shop_items(html)
+                if args.json:
+                    say(json.dumps(items, ensure_ascii=False, indent=2))
+                    return 0
+                say("工具商店（%d 件）：" % len(items))
+                for it in items:
+                    price = ("%g %s" % (it["price"], it["currency"])) if it.get("price") is not None else "价格未知"
+                    extra = []
+                    if it.get("stock"):
+                        extra.append("库存 " + it["stock"])
+                    if it.get("sold"):
+                        extra.append("销量 " + it["sold"])
+                    say("  #%-3s %-22s %s%s" % (it["id"], str(it.get("title") or "")[:22], price,
+                                                ("  " + " · ".join(extra)) if extra else ""))
+            else:
+                inv = parse_inventory(html)
+                if args.json:
+                    say(json.dumps(inv, ensure_ascii=False, indent=2))
+                    return 0
+                if not inv:
+                    say("背包是空的（或页面结构读不出来）")
+                else:
+                    say("背包（%d 件）：" % len(inv))
+                    for it in inv:
+                        say("  #%-3s %s x%s" % (it.get("id"), it.get("title"), it.get("count") or "?"))
+            return 0
+        if act == "buy":
+            if not args.item_id:
+                say("用 shop buy <商品ID> --yes")
+                return 1
+            if not args.yes:
+                r = do_buy_item(client, cfg, args.item_id, confirm=False)
+                say("要买的是：%s · 价格 %s %s" % (
+                    r.get("item") or ("商品 %s" % args.item_id),
+                    ("%g" % r["price"]) if r.get("price") is not None else "?",
+                    r.get("currency") or ""))
+                say("确认购买请加 --yes；这条是花钱操作，不会自动确认")
+                return 1
+            r = spin("购买商品 #%s …" % args.item_id, lambda: do_buy_item(client, cfg, args.item_id, confirm=True))
+            client.sync_cookies()
+            if args.json:
+                say(json.dumps(r, ensure_ascii=False, indent=2))
+                return 0 if r.get("ok") else 1
+            say(("✓ " if r.get("ok") else "✗ ") + str(r.get("message") or ""))
+            return 0 if r.get("ok") else 1
+        say("未知动作：" + act)
+        return 1
+    except WafBlocked:
+        say("✗ 被 WAF 拦住（更新 cookie）")
+        return 2
+    except Exception as e:  # noqa
+        say(f"✗ 出错：{e}")
+        return 1
+
+
+def cmd_transfer(args):
+    """`transfer <用户名> <金额> [--message ...] [--yes]`：转金粒给站内用户。"""
+    cfg = load_config()
+    if not args.yes:
+        say("转账会真实扣金粒；确认请在命令后加 --yes")
+        return 1
+    client = MineBBS(cfg)
+    try:
+        r = spin("给 %s 转账 …" % args.user, lambda: do_transfer(
+            client, cfg, args.user, args.amount, message=args.message, confirm=True))
+        client.sync_cookies()
+        if args.json:
+            say(json.dumps(r, ensure_ascii=False, indent=2))
+            return 0 if r.get("ok") else 1
+        say(("✓ " if r.get("ok") else "✗ ") + str(r.get("message") or ""))
+        return 0 if r.get("ok") else 1
+    except WafBlocked:
+        say("✗ 被 WAF 拦住（更新 cookie）")
+        return 2
+    except ValueError as e:
+        say("✗ " + str(e))
+        return 1
+    except Exception as e:  # noqa
+        say(f"✗ 出错：{e}")
+        return 1
+
+
+def cmd_community(args):
+    """`community [--json]`：看提醒、私信、我的资源。"""
+    cfg = load_config()
+    client = MineBBS(cfg)
+    try:
+        data = spin("拉社区动态 …", lambda: fetch_community(client, cfg))
+        client.sync_cookies()
+        if args.json:
+            say(json.dumps(data, ensure_ascii=False, indent=2))
+            return 0
+        say("未读提醒：%d 条" % len(data.get("alerts") or []))
+        for a in data.get("alerts") or []:
+            say("  · " + str(a.get("title") or a.get("text") or a)[:60])
+        if data.get("errors", {}).get("alerts"):
+            say("  （提醒页：" + data["errors"]["alerts"] + "）")
+        say("私信：%d 条" % len(data.get("dms") or []))
+        for d in data.get("dms") or []:
+            say("  · " + str(d.get("title") or d.get("from") or d)[:60])
+        if data.get("errors", {}).get("dms"):
+            say("  （私信页：" + data["errors"]["dms"] + "）")
+        res = data.get("resources") or []
+        say("我的资源：%d 个" % len(res))
+        for r in res[:20]:
+            say("  · " + str(r.get("title") or "")[:40])
+        if data.get("errors", {}).get("resources"):
+            say("  （资源页：" + data["errors"]["resources"] + "）")
+        return 0
+    except WafBlocked:
+        say("✗ 被 WAF 拦住（更新 cookie）")
+        return 2
+    except Exception as e:  # noqa
+        say(f"✗ 出错：{e}")
+        return 1
+
+
+def cmd_report(args):
+    """`report [--days 7] [--offline] [--save]`：最近 N 天收支 / 执行周报。"""
+    cfg = load_config()
+    days = max(1, min(90, int(args.days or 7)))
+    now = time.time()
+    since = now - days * 86400
+    recs = load_history(5000)
+    picked = []
+    for r in recs:
+        ts0 = r.get("ts")
+        try:
+            if ts0 is not None and float(ts0) >= since:
+                picked.append(r)
+            elif ts0 is None and str(r.get("date") or "") >= time.strftime("%Y-%m-%d", time.localtime(since)):
+                picked.append(r)
+        except (TypeError, ValueError):
+            continue
+    lines = []
+    lines.append("MineBBS 金粒管家 v%s · 最近 %d 天周报" % (VERSION, days))
+    lines.append("生成时间：%s" % time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(now)))
+    lines.append("")
+    lines.append("每日流程：执行 %d 次 · 签到 %d 天 · 水楼 %d 次 · 红包 %d 个（+%.2f 金粒）" % (
+        len(picked), sum(1 for r in picked if r.get("signed")),
+        sum(1 for r in picked if r.get("water") and (r.get("water") or {}).get("ok")),
+        sum(len(r.get("red_claimed") or []) for r in picked),
+        sum(float(r.get("red_earned") or 0) for r in picked)))
+    lines.append("自动存银行：累计 %.2f 金粒 · VIP 自动续费 %d 次 · 自动转账 %d 次" % (
+        sum(float(r.get("deposited") or 0) for r in picked),
+        sum(1 for r in picked if r.get("vip_renewed")),
+        sum(1 for r in picked if r.get("transferred"))))
+    data = {"days": days, "runs": len(picked), "generated": now}
+    if not args.offline:
+        client = MineBBS(cfg)
+        try:
+            html, snap = fetch_home(client)
+            lines.append("")
+            lines.append("当前账户：%s · 钱包 %s 金粒 · 签到 %s · 累计 %s 次" % (
+                snap.get("username") or "", fmt_money(snap.get("wallet")),
+                "今日已签" if snap.get("signed") else "今日未签", snap.get("sign_count") or "?"))
+            data["wallet"] = snap.get("wallet")
+            rows = fetch_transactions(client, cfg)
+            summ = summarize_ledger(rows, cfg)
+            lines.append("账本（最近 %d 条金粒流水）：收入 %.2f · 支出 %.2f · 净 %+.2f" % (
+                summ["count"], summ["total_in"], summ["total_out"], summ["net"]))
+            lines.append("  今日净 %+.2f · 本月净 %+.2f" % (
+                summ["today_in"] - summ["today_out"], summ["month_in"] - summ["month_out"]))
+            if summ["sales"]:
+                top = summ["sales"][0]
+                lines.append("  最畅销资源：%s（%d 笔，+%.2f 金粒）" % (top["name"], top["count"], top["revenue"]))
+            lines.append("  最近 7 天净收入：" + " ".join(
+                "%s %+.2f" % (d["date"][5:], d["net"]) for d in summ["recent7"]))
+            data["ledger"] = summ
+            client.sync_cookies()
+        except WafBlocked:
+            lines.append("")
+            lines.append("（联网部分被 WAF 拦住，只统计了本地历史；更新 cookie 后重试）")
+            data["error"] = "waf"
+        except Exception as e:  # noqa
+            lines.append("")
+            lines.append("（联网部分失败：%s；只统计了本地历史）" % str(e)[:50])
+            data["error"] = str(e)[:80]
+    text = "\n".join(lines)
+    if args.json:
+        say(json.dumps(data, ensure_ascii=False, indent=2))
+    else:
+        say(text)
+    if args.save:
+        d = str((cfg.get("ledger") or {}).get("export_dir") or "exports")
+        if not os.path.isabs(d):
+            d = os.path.join(APP_DIR, d)
+        try:
+            os.makedirs(d, exist_ok=True)
+            path = os.path.join(d, "minebbs_report_%s.txt" % time.strftime("%Y%m%d_%H%M%S"))
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(text + "\n")
+            say("已保存：" + path)
+        except OSError as e:
+            say("保存失败：" + str(e))
+    return 0
+
+
 def cmd_history(args):
     """`history [N]`：查看最近的执行记录（--json 输出原始 JSON）。"""
     n = getattr(args, "limit", None) or 15
@@ -3984,8 +6959,9 @@ def cmd_update(args):
         except Exception as e:  # noqa
             last_err = "%s：%s" % (label, e)
             continue
-        if label != "GitHub" and _ver_tuple(v) < _ver_tuple(VERSION):
-            last_err = "%s 还是旧版 v%s" % (label, v)
+        if _ver_tuple(v) < _ver_tuple(VERSION):
+            # 任何来源都不允许“更新”成更低版本（GitHub 旧 tag / 镜像缓存都一样）
+            last_err = "%s 版本 v%s 比当前 v%s 旧" % (label, v, VERSION)
             continue
         if best is None or _ver_tuple(v) > _ver_tuple(best[0]):
             best = (v, data, label)
@@ -4318,7 +7294,10 @@ def cmd_status(args):
 
 
 def cmd_cookie(args):
-    """`cookie "..."` 校验并保存新 Cookie；`cookie --check` 只检查当前 Cookie。"""
+    """`cookie "..."` 校验并保存新 Cookie；`cookie --check` 只检查当前 Cookie。
+
+    不传 raw 也没加 --check 时尝试从剪贴板读（Termux 装了 termux-api 可用）。
+    """
     cfg = load_config()
     if getattr(args, "check", False) and not args.raw:
         if not cfg.get("cookies"):
@@ -4339,10 +7318,16 @@ def cmd_cookie(args):
         except Exception as e:  # noqa
             say(f"✗ 检查失败：{e}")
             return 1
-    pairs = App.parse_cookie_string(" ".join(args.raw))
+    raw = " ".join(args.raw).strip()
+    if not raw:
+        raw = read_clipboard()
+        if raw:
+            say("已从剪贴板读取 %d 个字符" % len(raw))
+    pairs = App.parse_cookie_string(raw)
     if not pairs:
         say("没解析出 cookie，格式：xf_user=...; xf_session=...")
         return 1
+    say("解析到 %d 项：%s" % (len(pairs), ", ".join(sorted(pairs.keys())[:6])))
     trial = copy.deepcopy(cfg)
     tc = dict(cfg.get("cookies") or {})
     tc.update(pairs)
@@ -4351,7 +7336,9 @@ def cmd_cookie(args):
         client = MineBBS(trial)
         html, snap = fetch_home(client)
         client.sync_cookies()
-        say(f"✓ Cookie 有效，已登录：{snap['username']}")
+        # 新旧 cookie 碰巧相同时 sync_cookies 不会写盘，这里显式保存一次
+        save_config(trial)
+        say(f"✓ Cookie 有效并已保存：{snap['username']}")
         return 0
     except WafBlocked:
         say("✗ 被 WAF 拦住：需要连 sl_jwt_session / sl-session 一起带上")
@@ -4359,6 +7346,9 @@ def cmd_cookie(args):
     except NotLoggedIn:
         say("✗ 没登录成功：xf_user / xf_session 可能不对")
         return 3
+    except Exception as e:  # noqa
+        say(f"✗ 检查失败：{e}")
+        return 1
 
 
 def cmd_daemon(args):
@@ -4422,9 +7412,80 @@ def _mask_config(cfg):
     return out
 
 
+def _cfg_leaf_value(cfg, path):
+    """读取点号路径的当前值；不存在返回 (False, None)。"""
+    node = cfg
+    for part in path.split("."):
+        if not isinstance(node, dict) or part not in node:
+            return False, None
+        node = node[part]
+    return True, node
+
+
+def _parse_cfg_value(path, text, current=None):
+    """把命令行里的字符串按当前默认值的类型转成 bool / int / float / list / 字符串。"""
+    raw = str(text).strip()
+    if isinstance(current, bool):
+        low = raw.lower()
+        if low in ("1", "true", "yes", "on", "是", "开"):
+            return True
+        if low in ("0", "false", "no", "off", "否", "关"):
+            return False
+        raise ValueError("要 true / false")
+    if isinstance(current, (int, float)) and not isinstance(current, bool):
+        return type(current)(float(raw)) if isinstance(current, float) else int(float(raw))
+    if isinstance(current, list):
+        if raw.startswith("["):
+            v = json.loads(raw)
+            if not isinstance(v, list):
+                raise ValueError("要列表，如 [1,2]")
+            return v[:200]
+        return [x.strip() for x in re.split(r"[,，]", raw) if x.strip()]
+    if current is None:
+        try:
+            return json.loads(raw)
+        except Exception:
+            return raw
+    return raw
+
+
 def cmd_config(args):
-    """`config`：查看当前生效配置和每项的说明（--json 输出 JSON）。"""
+    """`config [--set 键=值 ...]`：查看或修改当前生效配置；`--json` 输出脱敏 JSON。"""
     cfg = load_config()
+    sets = getattr(args, "set", None) or []
+    if sets:
+        changed = 0
+        for expr in sets:
+            if "=" not in expr:
+                say("✗ 格式要是 键=值，例如：--set vip.auto_renew=true")
+                return 1
+            path, text = expr.split("=", 1)
+            path = path.strip()
+            if path == "cookies" or path.startswith("cookies."):
+                say("✗ 不允许用 config --set 改 Cookie，请用 cookie 子命令或面板 [07]")
+                return 1
+            if path not in CONFIG_NOTES:
+                say("✗ 不认识的配置项：%s（用 config 查看所有可改键）" % path)
+                return 1
+            ok, current = _cfg_leaf_value(cfg, path)
+            if not ok:
+                say("✗ 配置里找不到：%s" % path)
+                return 1
+            try:
+                val = _parse_cfg_value(path, text, current)
+            except Exception as e:  # noqa
+                say("✗ %s 的值不对：%s" % (path, e))
+                return 1
+            node = cfg
+            parts = path.split(".")
+            for part in parts[:-1]:
+                node = node[part]
+            node[parts[-1]] = val
+            say("已改 %s = %s" % (path, json.dumps(val, ensure_ascii=False)))
+            changed += 1
+        if changed:
+            save_config(cfg)
+            say("✓ 已保存到 %s" % CONFIG_PATH)
     if args.json:
         say(json.dumps(_mask_config(cfg), ensure_ascii=False, indent=2))
         return 0
@@ -4525,8 +7586,65 @@ def main():
     p_doc = sub.add_parser("doctor", help="环境自检")
     p_doc.set_defaults(func=cmd_doctor)
 
-    p_cfg = sub.add_parser("config", help="查看当前生效配置与每项说明")
+    p_wd = sub.add_parser("withdraw", help="从银行取款回钱包（--yes 才提交）")
+    p_wd.add_argument("amount", nargs="?", type=float, help="取多少金粒（整数）")
+    p_wd.add_argument("--all", action="store_true", help="把银行存款取整全部取出")
+    p_wd.add_argument("--dry-run", action="store_true", help="只检查金额，不提交")
+    p_wd.add_argument("--yes", action="store_true", help="确认提交取款")
+    p_wd.set_defaults(func=cmd_withdraw)
+
+    p_ld = sub.add_parser("ledger", help="金粒账本：收支统计 / 资源销售 / 导出 CSV")
+    p_ld.add_argument("--pages", type=int, default=None, help="最多翻几页流水（默认按配置）")
+    p_ld.add_argument("--csv", action="store_true", help="导出 CSV")
+    p_ld.add_argument("--out", default=None, help="CSV 输出路径（默认 exports/ 自动命名）")
+    p_ld.add_argument("--json", action="store_true", help="输出 JSON")
+    p_ld.set_defaults(func=cmd_ledger)
+
+    p_rk = sub.add_parser("rank", help="看排行榜 / 查自己的排名")
+    p_rk.add_argument("--key", default=None, help="榜单 key，如 brcb（金粒榜）")
+    p_rk.add_argument("--me", action="store_true", help="查我在这张榜的排名（不写 --key 用金粒榜）")
+    p_rk.add_argument("--json", action="store_true", help="输出 JSON")
+    p_rk.set_defaults(func=cmd_rank)
+
+    p_vp = sub.add_parser("vip", help="VIP 状态、自动续费开关、手动续费")
+    p_vp.add_argument("--auto", choices=["on", "off"], default=None, help="开启/关闭自动续费并保存")
+    p_vp.add_argument("--renew", action="store_true", help="立刻尝试续费（要 --yes 或 --dry-run）")
+    p_vp.add_argument("--force", action="store_true", help="忽略剩余天数阈值（仍需页面有购买入口）")
+    p_vp.add_argument("--dry-run", action="store_true", help="只检查购买入口，不提交")
+    p_vp.add_argument("--yes", action="store_true", help="确认花金粒续费")
+    p_vp.add_argument("--json", action="store_true", help="输出 JSON")
+    p_vp.set_defaults(func=cmd_vip)
+
+    p_sh = sub.add_parser("shop", help="工具商店：list / inventory / buy <id>")
+    p_sh.add_argument("action", nargs="?", default="list", choices=["list", "inventory", "buy"])
+    p_sh.add_argument("item_id", nargs="?", type=int, help="buy 时的商品 ID")
+    p_sh.add_argument("--yes", action="store_true", help="确认购买（会花货币）")
+    p_sh.add_argument("--json", action="store_true", help="输出 JSON")
+    p_sh.set_defaults(func=cmd_shop)
+
+    p_tr = sub.add_parser("transfer", help="给站内用户转金粒（--yes 才提交）")
+    p_tr.add_argument("user", help="收款用户名")
+    p_tr.add_argument("amount", type=float, help="金额（金粒）")
+    p_tr.add_argument("--message", default=None, help="附言")
+    p_tr.add_argument("--yes", action="store_true", help="确认转账")
+    p_tr.add_argument("--json", action="store_true", help="输出 JSON")
+    p_tr.set_defaults(func=cmd_transfer)
+
+    p_cm = sub.add_parser("community", help="提醒 / 私信 / 我的资源")
+    p_cm.add_argument("--json", action="store_true", help="输出 JSON")
+    p_cm.set_defaults(func=cmd_community)
+
+    p_rp = sub.add_parser("report", help="最近 N 天收支 / 执行周报")
+    p_rp.add_argument("--days", type=int, default=7, help="统计最近多少天（默认 7）")
+    p_rp.add_argument("--offline", action="store_true", help="只看本地历史，不联网")
+    p_rp.add_argument("--save", action="store_true", help="同时保存成文本文件（exports/）")
+    p_rp.add_argument("--json", action="store_true", help="输出 JSON")
+    p_rp.set_defaults(func=cmd_report)
+
+    p_cfg = sub.add_parser("config", help="查看或修改生效配置（config --set 键=值）")
     p_cfg.add_argument("--json", action="store_true", help="输出 JSON（Cookie 已脱敏）")
+    p_cfg.add_argument("--set", action="append", default=None, metavar="KEY=VALUE",
+                       help="修改一项配置并保存，可重复；如 --set vip.auto_renew=true")
     p_cfg.set_defaults(func=cmd_config)
 
     args = parser.parse_args()

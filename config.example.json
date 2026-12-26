@@ -11,6 +11,7 @@
     "deposit_reserve": 0.0,
     "page_path": "/tool-shop/bank/",
     "deposit_path": "/tool-shop/bank/1/deposit",
+    "withdraw_path": "/tool-shop/bank/1/withdraw",
     "tx_path": "/credits/transactions/",
     "tx_limit": 8
   },
@@ -130,6 +131,62 @@
     "live_refresh_seconds": 60,
     "log_tail": 5,
     "log_lines": 30
+  },
+  "vip": {
+    "auto_renew": false,
+    "renew_days_before": 2,
+    "upgrade_id": 1,
+    "cost_gold": 1000,
+    "min_gold_reserve": 100,
+    "upgrades_path": "/account/upgrades",
+    "remind_days": [
+      3,
+      1
+    ]
+  },
+  "ledger": {
+    "max_pages": 3,
+    "export_dir": "exports",
+    "resource_event": "出售资源"
+  },
+  "community": {
+    "alerts_limit": 5,
+    "dm_limit": 5,
+    "rank_keys": [
+      "brcb",
+      "brcd",
+      "most_messages",
+      "xfrm_most_resources",
+      "most_tso"
+    ],
+    "rank_max_pages": 6,
+    "alerts_path": "/account/alerts",
+    "dm_path": "/direct-messages/",
+    "members_path": "/members/",
+    "resources_path": "/resources/authors/{uid}/"
+  },
+  "shop": {
+    "enabled": false,
+    "auto_bump": false,
+    "bump_item_id": 17,
+    "bump_item_cost": 100,
+    "bump_threads": [],
+    "bump_budget_per_day": 100,
+    "auto_highlight": false,
+    "highlight_budget_per_day": 500,
+    "highlight_item_id": 9,
+    "highlight_item_cost": 500,
+    "highlight_threads": [],
+    "min_gold_reserve": 1000
+  },
+  "transfer": {
+    "auto_enabled": false,
+    "recipients": [],
+    "amount": 0.0,
+    "min_gold_reserve": 1000,
+    "max_per_day": 1,
+    "message": "每日金粒",
+    "send_path": "/credits/send-credit"
   },
   "logging": {
     "max_bytes": 2097152,

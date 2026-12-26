@@ -10,7 +10,6 @@
 3. WAF 错误态在 24 行终端里渲染：错误盒和菜单都在屏内。
 4. live_refresh=3s、refresh_seconds=1s：7 秒内只在到点时重画 2 次，不会每秒乱刷。
 """
-import copy
 import fcntl
 import os
 import pty

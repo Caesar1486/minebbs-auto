@@ -2,6 +2,51 @@
 
 格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [2.6.0] - 2026-12-26
+
+### 新增
+
+- **账户中心 6 分页看板**：主菜单 `[04]` 改为账户中心，分「总览 / 账本 / VIP / 社区 / 排行 / 商店」六页；`←` `→` / `h` `l` / `Tab` 切页，`r` 刷新，`q` 返回；总览补充 VIP、社区未读与守护状态，小终端（40×24）下框线不超宽。
+- **VIP 与自动续费**：`vip` 子命令查看状态、开关自动续费、手动续费（`--dry-run` / `--yes`）；`vip.auto_renew` 开启后在面板启动、一键执行和每日流程开头先检查是否到期，再按余额与保留线自动续费；同一天最多自动续一次，WAF / 异常不写当天完成标记。新增 `vip` 配置分组。
+- **积分账本与资源销售统计**：`ledger` 翻多页流水按事件汇总，统计资源出售收入与占比，`--csv` 导出到 `exports/`；新增 `ledger` 配置分组。
+- **社区动态**：抓取未读提醒、最近私信、我的资源与多维度排行榜；`community`、`rank`、`report`（周报，支持 `--offline` 和 `--save`）子命令；新增 `community` 配置分组。
+- **银行取款**：`withdraw <金额>` / `--all` / `--dry-run` / `--yes`，表单字段自动识别；新增 `bank.withdraw_path`。
+- **工具商店与自动顶贴 / 高亮**：解析商品列表、背包与购买按钮；`shop list|inventory|buy <id>`；开启 `shop.auto_bump` / `shop.auto_highlight` 后按主题每天尝试一次，顶贴和高亮各自有每日预算（新增 `shop.highlight_budget_per_day`），余额低于 `shop.min_gold_reserve` 时跳过。新增 `shop` 配置分组，自动写操作默认关闭。
+- **自动转账**：`transfer <用户> <金额>` 手动转账（需确认 / `--yes`）；`transfer.auto_enabled` 开启后按收款人列表、单次金额、每日次数与保留线自动转账。新增 `transfer` 配置分组，默认关闭。
+- **配置单改**：`config --set key=value` 可重复传入，自动识别布尔 / 数字 / 列表 / 字符串并落盘，拒绝 `cookies*` 与未知键。
+- **偏好设置扩充**：从 12 项扩到三组 18 项，新增巡检间隔、单轮巡检上限、VIP 自动续费、自动转账、自动顶贴、自动高亮、账本 / 排行开关；开启花钱的自动任务需二次确认并提示前置配置；时间输入统一 `HH:MM` 严格校验。
+- **Cookie 输入**：面板粘贴为空时尝试从 Termux 剪贴板读取（`termux-clipboard-get`，3 秒超时）；解析后只显示字段名与数量，不泄露字段值。
+
+### 修复
+
+- **自动任务接入**：面板一键执行与每日流程开头按配置处理 VIP 自动续费、自动转账、自动顶贴 / 高亮，避免钱包先存银行后不够续费；面板一键执行补上自动顶贴 / 高亮调用。
+- **自动高亮预算记账错误**：之前高亮误用 `shop.bump_budget_per_day`；现在顶贴 / 高亮分别按 `shop_attempts.spent.bump` / `.highlight` 记账，并兼容旧版单个数字格式。
+- **未读提醒解析**：`parse_alerts` 之前把捕获组只当内部 HTML，永远判不出 `is-unread`；改为保留完整 `<li>` 块并检查 `is-unread` 类。
+- **商店购买按钮识别**：`do_buy_item` 改为匹配 class 任意位置包含 `button--purchase` 的按钮，不再要求 class 以该串开头。
+- **主题顶贴 / 高亮表单识别**：`_find_thread_item_action` 改为检查表单开标签后 600 字符窗口，能同时匹配 action 与按钮文案。
+- **更新防降级**：`update` 任何来源（含 GitHub Release）版本号低于当前都拒绝，`--force` 也不再降级。
+- **守护进程句柄泄漏**：`daemon_start` 拉起子进程后关闭父进程日志文件句柄。
+- **WAF 重试与自动任务**：`maybe_auto_renew_vip` 遇到 WAF / 异常不再写 `vip_auto_last_date`；`maybe_auto_shop` 遇到 WAF 清除 `trying` 标记，保留当天重试机会。
+- **面板刷新与渲染**：`hbox` 按显示宽度截断标题与内容并保留 ANSI 颜色码，防止长内容折行撑破边框；银行解析为空时不再用空值覆盖已有缓存；概览行、排行值、输入提示按终端宽度裁剪；`read_key` 在 POSIX 读到 EOF 时返回 `esc` 避免空串循环。
+- **向导保存 Cookie**：修复首次向导验证通过后用旧 `cfg` 保存导致新 Cookie 丢失的问题。
+- 清理 `pyflakes` 报出的未用导入与变量，补齐 `config.example.json` / `config.schema.json` 到 111 个配置叶子。
+
+### 界面
+
+- 主菜单状态卡新增 VIP 与社区未读摘要；账户中心每个分页独立排版，支持动作键：`v` 开关 VIP 自动续费、`c` 导出账本 CSV、`↑` `↓` 换榜、`b` 购买当前商品、`d` 快捷存银行。
+- 加载与刷新时不再堆积重复画面；长文本、窄终端、小终端统一走宽度裁剪，保持框线对齐。
+
+### 文档与仓库
+
+- 更新 `README.md`、`docs/使用说明.md`、`docs/配置说明.md`、`docs/方案与规范.md`、`docs/测试报告.md`、`CONTRIBUTING.md`，补全新功能、CLI、配置项与接口说明。
+- `.gitignore` 加入 `exports/`；CI 编译与最低版本检查覆盖新测试文件，并安装 `pyte` 运行两份离线 UI 测试脚本。
+
+### 测试
+
+- 新增 `tests/test_v26.py` 52 项：VIP 解析 / 提醒 / 续费 / 自动续费、取款、账本汇总与 CSV、社区提醒 / 私信 / 排行 / 我的资源、商店解析 / 背包 / 购买 / 自动顶贴 / 自动高亮独立预算、转账 / 自动转账、`config --set`、Cookie 剪贴板兜底与落盘、偏好设置 18 项、更新拒绝降级、CLI 帮助、离线周报；包含 1200 轮脏 HTML 解析 fuzz、2000 轮宽度 / ANSI 裁剪 fuzz、500 组随机账本不变量。
+- 新增 `tests/ui_account_center_test.py`（pyte PTY）：6 分页关键内容、300 次随机按键、40×24 框线宽度、自动刷新次数、5 个动作键全部通过。
+- 全部 134 项单元测试连续 10 轮通过（累计 1340 项，失败 0）；`requests` 与 `urllib` 双后端各 134 项通过；`ui_stability_test.py` 2 轮、`ui_account_center_test.py` 3 轮通过。
+
 ## [2.5.3] - 2026-12-26
 
 ### 修复

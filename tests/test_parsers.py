@@ -13,7 +13,7 @@ import threading
 import time
 import unittest
 from unittest import mock
-from datetime import datetime, timedelta
+from datetime import datetime
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import minebbs_auto as ma  # noqa: E402
@@ -510,7 +510,6 @@ class TestConfig(unittest.TestCase):
 
     def test_example_config_matches_defaults(self):
         import json
-        import tempfile
         root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         with open(os.path.join(root, "config.example.json"), encoding="utf-8") as f:
             ex = json.load(f)

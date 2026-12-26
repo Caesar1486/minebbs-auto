@@ -10,19 +10,20 @@ cd minebbs-auto
 python3 minebbs_auto.py
 ```
 
-运行数据（`config.json`、`state.json`、`history.jsonl`、`daemon.log`、`daemon.pid`、`daemon.stop`）都在 `.gitignore` 里，不要提交。仓库里只有 `config.example.json`，其中 `cookies` 为空对象。
+运行数据（`config.json`、`state.json`、`history.jsonl`、`daemon.log`、`daemon.pid`、`daemon.stop`、`exports/`）都在 `.gitignore` 里，不要提交。仓库里只有 `config.example.json`，其中 `cookies` 为空对象。
 
 ## 测试
 
 ```bash
-python3 -m unittest discover -s tests -v   # 单元测试，离线，76 项
+python3 -m unittest discover -s tests -v   # 单元测试，离线，134 项（82 项解析/配置/调度 + 52 项 v2.6.0 新功能与 fuzz）
 python3 tests/ui_pty_test.py               # 44×42 伪终端抓屏，需要 pyte，会联网拉首页和银行页
 python3 tests/ui_stability_test.py         # 离线 UI 稳定性：小终端静置/快速按键/错误态/自动刷新节奏，需要 pyte
+python3 tests/ui_account_center_test.py    # 账户中心 6 分页、300 次随机按键、40×24 框线、自动刷新与动作键，需要 pyte
 MINEBBS_HTTP=urllib python3 -m unittest discover -s tests -v   # 强制用标准库 HTTP 后端跑一遍
-vermin --no-tips -t=3.6- minebbs_auto.py tests/test_parsers.py tests/ui_stability_test.py   # 最低 Python 版本检查（pip install vermin）
+vermin --no-tips -t=3.6- minebbs_auto.py tests/test_parsers.py tests/test_v26.py tests/ui_stability_test.py tests/ui_account_center_test.py   # 最低 Python 版本检查（pip install vermin）
 ```
 
-安装了 `jsonschema` 时，配置一致性测试会额外用 `config.schema.json` 校验示例配置。CI 在 Ubuntu 和 macOS 的 Python 3.10 / 3.12 上跑同一套单元测试。
+安装了 `jsonschema` 时，配置一致性测试会额外用 `config.schema.json` 校验示例配置。CI 在 Ubuntu 和 macOS 的 Python 3.10 / 3.12 上跑单元测试，并安装 `pyte` 跑两个离线 UI 脚本。
 
 安装脚本改动后至少跑 `sh -n install.sh` 和 `sh install.sh --dir /tmp/mb-install-test --no-run`（会从 GitHub 下载当前 Release 文件）。
 
@@ -30,7 +31,7 @@ vermin --no-tips -t=3.6- minebbs_auto.py tests/test_parsers.py tests/ui_stabilit
 
 - 主程序都在 `minebbs_auto.py`，不加任何第三方依赖。`requests` 只是可选后端，没装时走标准库 `_UrllibSession`，改网络相关代码要在两种后端下都跑通单测。
 - 新增或调整配置项：同时改 `DEFAULT_CONFIG` 和 `CONFIG_NOTES`，并同步 `config.example.json`、`config.schema.json`、`docs/配置说明.md`。单元测试会核对默认值、说明覆盖和 schema 是否一致。
-- 界面按 44 列终端设计：盒子内容不超过 40 列显示宽度（全角按 2 列计算），改完跑一遍 `tests/ui_pty_test.py` 和 `tests/ui_stability_test.py`；小终端（< 38 行）的紧凑布局和 20 行极简布局不能漏菜单和底部提示。
+- 界面按 44 列终端设计：盒子内容不超过 40 列显示宽度（全角按 2 列计算），`hbox` 会按列宽裁剪并保留 ANSI 颜色；改完跑 `tests/ui_pty_test.py`、`tests/ui_stability_test.py` 和 `tests/ui_account_center_test.py`；小终端（< 38 行）的紧凑布局、20 行极简布局和 40×24 账户中心不能漏菜单、不能撑破框线。
 - 每个函数和类带中文 docstring；注释说明「为什么」，不复述代码。
 - 提交信息用中文，一句话说清改动。
 - 文档保持平实：直接写用法和实现，不写套话。

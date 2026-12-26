@@ -2,6 +2,26 @@
 
 格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [2.6.9] - 2026-12-26
+
+### 新增
+
+- `do_buy_item()` 增加库存预检：解析详情页库存文本（`10 / 10`、`库存 9 / 10`、`5`、`不限` 等）为 `_shop_stock_limit()`，购买数量超过当前可买数量时直接返回「库存不足：当前可买 X 件，想买 Y 件」，不打开购买页、不发 POST；返回字典新增 `stock`、`stock_limit`、`stock_ok` 字段。
+- 账户中心商店页 `b` 与 `shop buy` 预览识别 `stock_ok=False` 并显示库存不足原因；`shop buy` 预览额外显示详情页库存文本。
+- `doctor` 自检扩展为 `doctor_report()`：检查 `config.json` / `state.json` 是否可解析及 POSIX 权限是否 600、`daemon.pid` 是否残留（仅提示，下次启动自动覆盖）、`state.json` 上次错误与 `daemon.log` 最近异常线索；损坏的 `config.json` 在回退默认配置前备份为 `config.json.bak`（权限 600）。
+- 新增 `doctor --online`：发一次只读首页请求，区分登录有效、WAF 拦截（HTTP 468 / 安全验证页）、Cookie 失效与普通网络错误。
+- 新增 `tests/test_v269.py`（17 项）与 `tests/ui_v269_test.py`（1 组），覆盖库存文本解析、非法数量零请求、库存不足 / 充足 / 不限库存分支、CLI 库存提示，以及 doctor 的配置损坏备份、权限、状态损坏、残留 PID、上次错误、日志线索与 `--online` 四种结果。
+
+### 修复
+
+- 修复 `do_buy_item()` 把非法 `quantity` 静默改成 1 的问题：0、负数、小数、布尔值、空串与非数字文本现在直接返回「购买数量要是大于等于 1 的整数」，不发出任何请求；纯数字字符串与整数值继续兼容。
+- 修复 `config.json` 损坏时仅打印提示、`doctor` 仍判定「可以跑了」的问题；现在 doctor 判定失败并保留 `.bak`，避免损坏配置被后续保存覆盖后无现场可查。
+
+### 说明
+
+- 版本号升到 2.6.9，`install.sh` / `install.ps1` 回退标签与文档示例同步更新；配置项不变（112 项）。
+- 全量单测 213 项（`requests` 与 `MINEBBS_HTTP=urllib` 双后端）、7 套 PTY UI 测试、`pyflakes`、`py_compile`、`vermin -t=3.6-`、`sh -n install.sh` 均通过。
+
 ## [2.6.8] - 2026-12-26
 
 ### 新增

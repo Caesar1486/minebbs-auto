@@ -59,7 +59,7 @@ import urllib.parse
 import urllib.request
 from datetime import datetime, timedelta
 
-VERSION = "2.6.8"
+VERSION = "2.6.9"
 BASE = "https://www.minebbs.com"
 
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -745,8 +745,69 @@ def _deep_merge(base, over):
     return out
 
 
-def load_config():
-    """读 config.json 并和 DEFAULT_CONFIG 深合并；顺带刷新运行时参数。"""
+def _file_mode(path):
+    """返回文件权限的三位八进制字符串（如 `600`）；文件不存在或读不到返回空串。"""
+    try:
+        return "%03o" % (os.stat(path).st_mode & 0o777)
+    except OSError:
+        return ""
+
+
+def _mode_too_open(mode):
+    """POSIX 下判断权限是否对组 / 其他用户开放；Windows 不做权限位判断。"""
+    if os.name == "nt" or not mode:
+        return False
+    try:
+        return bool(int(mode, 8) & 0o077)
+    except ValueError:
+        return False
+
+
+def _json_file_state(path):
+    """检查一个 JSON 对象文件的状态，供 doctor 自检使用。
+
+    返回字典：`exists` 是否存在、`valid` 顶层是否为可解析的 JSON 对象、
+    `error` 解析错误文本、`mode` 三位八进制权限字符串。
+    """
+    info = {"exists": os.path.exists(path), "valid": True, "error": "", "mode": ""}
+    if not info["exists"]:
+        return info
+    info["mode"] = _file_mode(path)
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        if not isinstance(data, dict):
+            info["valid"] = False
+            info["error"] = "顶层不是 JSON 对象"
+    except Exception as e:  # noqa
+        info["valid"] = False
+        info["error"] = str(e)
+    return info
+
+
+def _backup_broken_config():
+    """config.json 解析失败时复制到 `config.json.bak`（权限 600），返回备份路径。"""
+    if not os.path.exists(CONFIG_PATH):
+        return ""
+    bak = CONFIG_PATH + ".bak"
+    try:
+        shutil.copyfile(CONFIG_PATH, bak)
+        if os.name != "nt":
+            try:
+                os.chmod(bak, 0o600)
+            except OSError:
+                pass
+        return bak
+    except OSError:
+        return ""
+
+
+def load_config(quiet=False):
+    """读 config.json 并和 DEFAULT_CONFIG 深合并；顺带刷新运行时参数。
+
+    quiet=True 时不打印解析失败提示，供 doctor 自己汇总输出；解析失败时
+    会把原文件复制为 `config.json.bak` 再回退默认配置。
+    """
     cfg = copy.deepcopy(DEFAULT_CONFIG)
     if os.path.exists(CONFIG_PATH):
         try:
@@ -762,7 +823,10 @@ def load_config():
             except OSError:
                 pass
         except Exception as e:  # noqa
-            say(f"config.json 读不出来，用默认配置：{e}")
+            bak = _backup_broken_config()
+            if not quiet:
+                extra = ("（已备份到 %s）" % os.path.basename(bak)) if bak else ""
+                say(f"config.json 读不出来，用默认配置：{e}{extra}")
     apply_runtime_config(cfg)
     return cfg
 
@@ -927,8 +991,8 @@ class _UrllibSession:
         return _UrllibResponse(status, raw.decode(charset, "replace"))
 
 
-def env_report():
-    """环境自检，返回 (ok, lines)"""
+def env_report(quiet=False):
+    """基础环境自检，返回 (ok, lines)；quiet 透传给 load_config()。"""
     lines = []
     ok = True
     v = sys.version_info
@@ -946,7 +1010,7 @@ def env_report():
     else:
         lines.append("HTTP     标准库 urllib（无需装任何包）")
     lines.append("目录     " + APP_DIR)
-    cfg = load_config()
+    cfg = load_config(quiet=quiet)
     lines.append("Cookie   " + ("已配置" if cfg.get("cookies") else "未配置（面板里选「更新 Cookie」）"))
     return ok, lines
 
@@ -3331,6 +3395,24 @@ def _xf_response_error(text):
     return ""
 
 
+def _shop_stock_limit(text):
+    """从详情页库存文本取可购买上限，返回非负整数；「不限」或读不到返回 None。
+
+    常见格式：`10 / 10`（取第一个数字为当前可买数量）、`库存 9 / 10`、`5`、
+    `0 / 10`；含「不限」「无限」「充足」「∞」时视为不限制数量。
+    """
+    s = _unescape_text(str(text or "")).strip()
+    if not s or any(k in s for k in ("不限", "无限", "充足", "∞")):
+        return None
+    m = re.search(r'(\d[\d,]*)', s)
+    if not m:
+        return None
+    try:
+        return int(float(m.group(1).replace(",", "")))
+    except Exception:
+        return None
+
+
 def parse_shop_buy_input(raw):
     """解析商店页购买输入，返回 `(商品 ID, 数量)`；格式不合法返回 None。
 
@@ -3358,28 +3440,49 @@ def do_buy_item(client, cfg, item_id, confirm=False, quantity=1):
     按钮为「购买 / 确认」时仍按直接购买提交（兼容旧页面）。
 
     参数：
-      - confirm=False：只做只读预检（详情页 + 余额 + 在售状态），不请求
-        购买页、不 POST，用于面板 / 命令行的预览和确认提示；
+      - confirm=False：只做只读预检（详情页 + 库存 + 余额 + 在售状态），
+        不请求购买页、不 POST，用于面板 / 命令行的预览和确认提示；
       - confirm=True：执行真实购买，会扣款，调用方必须已获得用户确认；
-      - quantity：购买数量，按「单价 × 数量」检查余额，非法值按 1 处理。
+      - quantity：购买数量，默认 1；必须是大于等于 1 的整数（接受数字或
+        纯数字字符串），0、负数、小数、布尔值和其它文本直接返回错误，
+        不发出任何请求；按「单价 × 数量」检查余额与详情页库存。
 
     返回字典包含旧字段（ok / item / price / currency / message / group /
     limit / wallet / balance_ok）以及 v2.6.6 新增字段：quantity、cost、
-    cart_added、delivered、charged、wallet_after、inventory_item、flow。
-    余额不足或商品不可售时在打开购买页 / 提交表单前直接返回原因。
+    cart_added、delivered、charged、wallet_after、inventory_item、flow，
+    以及 v2.6.9 新增的 stock、stock_limit、stock_ok。
+    数量非法、库存不足、余额不足或商品不可售时，在打开购买页 / 提交表单前
+    直接返回原因。
     """
     sid = str(int(item_id))
-    try:
-        qty = max(1, int(quantity))
-    except Exception:
-        qty = 1
-    shop_path = "/tool-shop/%s/" % sid
-    purchase_path = "/tool-shop/%s/purchase" % sid
+    raw_qty = 1 if quantity is None else quantity
+    qty = None
+    if not isinstance(raw_qty, bool):
+        try:
+            if isinstance(raw_qty, float):
+                if not raw_qty.is_integer():
+                    raise ValueError
+                qty = int(raw_qty)
+            elif isinstance(raw_qty, str):
+                if not re.match(r'^[+-]?\d+$', raw_qty.strip()):
+                    raise ValueError
+                qty = int(raw_qty.strip())
+            else:
+                qty = int(raw_qty)
+        except Exception:
+            qty = None
     res = {"ok": False, "item": None, "price": None, "currency": "", "message": "",
-           "group": "", "limit": "", "wallet": {}, "balance_ok": True,
+           "group": "", "limit": "", "stock": "", "stock_limit": None,
+           "stock_ok": True, "wallet": {}, "balance_ok": True,
            "quantity": qty, "cost": None, "cart_added": False,
            "delivered": False, "charged": False, "wallet_after": None,
            "inventory_item": None}
+    if qty is None or qty < 1:
+        res["quantity"] = None
+        res["message"] = "购买数量要是大于等于 1 的整数（收到：%r）" % (raw_qty,)
+        return res
+    shop_path = "/tool-shop/%s/" % sid
+    purchase_path = "/tool-shop/%s/purchase" % sid
     # 第 1 步：读取商品详情页，取得名称、单价、用户组、限购与钱包余额。
     status, html = client.get(shop_path)
     if is_waf(status, html):
@@ -3408,9 +3511,16 @@ def do_buy_item(client, cfg, item_id, confirm=False, quantity=1):
     detail = parse_shop_item_detail(html)
     res["group"] = detail.get("group") or ""
     res["limit"] = detail.get("limit") or ""
+    res["stock"] = detail.get("stock") or ""
+    res["stock_limit"] = _shop_stock_limit(res["stock"])
     res["wallet"] = detail.get("wallet") or {}
     on_sale = bool(re.search(r'href="/tool-shop/%s/purchase"' % sid, html))
     res["available"] = on_sale
+    # 在售商品的库存上限明确且小于购买数量时直接拦下，不进入购买页。
+    if on_sale and res["stock_limit"] is not None and qty > res["stock_limit"]:
+        res["stock_ok"] = False
+        res["message"] = "库存不足：当前可买 %d 件，想买 %d 件" % (res["stock_limit"], qty)
+        return res
     # 第 2 步：余额前置检查。金额明确且页面读到了对应币种余额时，不足就直接
     # 返回，不进入购买页，也不产生任何 POST。
     if res["price"] is not None and res["currency"] and res["currency"] in res["wallet"]:
@@ -6986,6 +7096,9 @@ class App:
                     meta["note"] = "%s 当前已售罄或已下架，不能购买" % (
                         pre.get("item") or item.get("title") or ("商品 #%d" % sid))
                     continue
+                if pre.get("stock_ok") is False:
+                    meta["note"] = str(pre.get("message") or "库存不足，不能购买")
+                    continue
                 if pre.get("balance_ok") is False:
                     meta["note"] = str(pre.get("message") or "余额不足，不能购买")
                     continue
@@ -8600,8 +8713,12 @@ def cmd_shop(args):
                     price_txt += "（%s × %d）" % (fmt_money(r["price"]), qty)
                 say("要买的是：%s · 数量 %d · 价格 %s" % (
                     r.get("item") or ("商品 %s" % args.item_id), qty, price_txt))
+                if r.get("stock"):
+                    say("库存：" + str(r["stock"]))
                 if r.get("available") is False:
                     say("当前不可购买：已售罄或已下架")
+                elif r.get("stock_ok") is False:
+                    say(str(r.get("message") or "库存不足"))
                 elif r.get("balance_ok") is False:
                     say(str(r.get("message") or "余额不足"))
                 else:
@@ -9289,9 +9406,134 @@ def cmd_daemon(args):
     return 0
 
 
+def _is_auth_error(text):
+    """判断错误文本是否属于 WAF / 登录态问题。"""
+    s = str(text or "").lower()
+    return s.startswith(("waf", "login")) or any(k in s for k in (
+        "安全验证", "安全检测", "登录失效", "cookie 失效", "sl_jwt", "http 468"))
+
+
+def _daemon_log_hint():
+    """从 daemon.log 末尾 4KB 找最近一条异常记录，没有返回空串。"""
+    if not os.path.exists(LOG_PATH):
+        return ""
+    try:
+        size = os.path.getsize(LOG_PATH)
+        with open(LOG_PATH, "rb") as f:
+            f.seek(max(0, size - 4096))
+            text = f.read().decode("utf-8", "replace")
+    except OSError:
+        return ""
+    keys = ("waf", "安全验证", "安全检测", "http 468", "sl_jwt", "登录失效",
+            "cookie 失效", "error", "traceback", "失败", "错误", "异常")
+    for line in reversed(text.splitlines()):
+        s = line.strip()
+        if s and any(k in s.lower() for k in keys):
+            return s[:120]
+    return ""
+
+
+def doctor_report(online=False):
+    """执行完整环境自检，返回 `(ok, lines)`。
+
+    检查项：Python / 终端 / HTTP 后端 / 目录 / Cookie 基础信息；config.json
+    与 state.json 是否可解析及权限是否 600；daemon.pid 是否残留；state 中的
+    上次错误与 daemon.log 最近异常线索。online=True 时额外发一次只读首页请求，
+    区分 WAF 拦截、Cookie 失效与普通网络错误。
+    """
+    c_state = _json_file_state(CONFIG_PATH)
+    s_state = _json_file_state(STATE_PATH)
+    state_data = {}
+    if s_state["exists"] and s_state["valid"]:
+        try:
+            with open(STATE_PATH, "r", encoding="utf-8") as f:
+                d = json.load(f)
+            if isinstance(d, dict):
+                state_data = d
+        except Exception:
+            state_data = {}
+    ok, lines = env_report(quiet=True)
+    # config.json：解析状态与权限（load_config 读取时会自动把过宽权限收紧到 600）。
+    if not c_state["exists"]:
+        lines.append("配置     config.json 未创建（首次运行会进入向导）")
+    elif not c_state["valid"]:
+        ok = False
+        bak = _backup_broken_config()
+        lines.append("配置     ✗ config.json 解析失败：%s%s" % (
+            c_state["error"][:60],
+            ("；已备份到 " + os.path.basename(bak)) if bak else ""))
+    else:
+        cur_mode = _file_mode(CONFIG_PATH)
+        if _mode_too_open(cur_mode):
+            ok = False
+            lines.append("配置     ✗ config.json 权限 %s 过宽，应改成 600" % cur_mode)
+        elif _mode_too_open(c_state["mode"]):
+            lines.append("配置     ✓ config.json 可解析（权限 %s，已自动收紧为 600）" % c_state["mode"])
+        else:
+            lines.append("配置     ✓ config.json 可解析" + (
+                ("（权限 %s）" % cur_mode) if cur_mode else ""))
+    # state.json：损坏时 load_state() 会静默回退空状态，doctor 需要单独报出来。
+    if not s_state["exists"]:
+        lines.append("状态     state.json 未创建（首次运行后生成）")
+    elif not s_state["valid"]:
+        ok = False
+        lines.append("状态     ✗ state.json 解析失败：%s（建议先改名备份，下次运行会按空状态重建）" % s_state["error"][:60])
+    else:
+        s_mode = _file_mode(STATE_PATH)
+        if _mode_too_open(s_mode):
+            ok = False
+            lines.append("状态     ✗ state.json 权限 %s 过宽，应改成 600" % s_mode)
+        else:
+            lines.append("状态     ✓ state.json 可解析" + (("（权限 %s）" % s_mode) if s_mode else ""))
+    # 守护进程 PID：文件存在但进程不在时提示清理残留文件。
+    if not os.path.exists(PID_PATH):
+        lines.append("守护进程 未启动（没有 daemon.pid）")
+    else:
+        pid = _read_pid()
+        if pid is None:
+            lines.append("守护进程 ! daemon.pid 内容无效，下次 daemon start 会自动覆盖")
+        elif not _pid_ok(pid):
+            lines.append("守护进程 ! 残留 daemon.pid（PID %d 已不存在，下次 daemon start 会自动覆盖）" % pid)
+        else:
+            lines.append("守护进程 ✓ 运行中（PID %d）" % pid)
+    # 最近错误：只作为线索展示，不单凭历史记录判定失败；WAF / 登录类提示用
+    # doctor --online 做当前状态复核。
+    last_err = str(state_data.get("last_error") or "").strip()
+    if last_err:
+        if _is_auth_error(last_err):
+            lines.append("上次错误 %s（WAF/登录线索：运行 doctor --online 复核，必要时更新 Cookie）" % last_err[:80])
+        else:
+            lines.append("上次错误 %s（上次任务记录，仅供参考）" % last_err[:80])
+    else:
+        hint = _daemon_log_hint()
+        if hint:
+            lines.append("日志线索 " + hint[:100])
+    if online:
+        cfg = load_config(quiet=True)
+        if not cfg.get("cookies"):
+            ok = False
+            lines.append("在线检查 ✗ 未配置 Cookie，无法验证登录与 WAF 状态")
+        else:
+            try:
+                client = MineBBS(cfg)
+                _, snap = fetch_home(client)
+                lines.append("在线检查 ✓ 登录有效（%s，钱包 %s 金粒）" % (
+                    snap.get("username") or "未知", fmt_money(snap.get("wallet"))))
+            except WafBlocked:
+                ok = False
+                lines.append("在线检查 ✗ 被 WAF 拦截（HTTP 468 或安全验证页）：请在浏览器完成验证后更新 Cookie")
+            except NotLoggedIn:
+                ok = False
+                lines.append("在线检查 ✗ 登录失效：Cookie 已过期，请更新 Cookie")
+            except Exception as e:  # noqa
+                ok = False
+                lines.append("在线检查 ✗ 请求失败：%s" % str(e)[:80])
+    return ok, lines
+
+
 def cmd_doctor(args):
-    """`doctor`：环境自检，返回 0 表示可以跑。"""
-    ok, lines = env_report()
+    """`doctor`：环境自检；--online 额外发一次只读首页请求核对 Cookie / WAF。"""
+    ok, lines = doctor_report(online=bool(getattr(args, "online", False)))
     say("环境自检")
     for l in lines:
         say("  " + l)
@@ -9492,6 +9734,8 @@ def main():
     p_dm.set_defaults(func=cmd_daemon)
 
     p_doc = sub.add_parser("doctor", help="环境自检")
+    p_doc.add_argument("--online", action="store_true",
+                       help="额外发一次只读首页请求，检查 Cookie 与 WAF 状态")
     p_doc.set_defaults(func=cmd_doctor)
 
     p_wd = sub.add_parser("withdraw", help="从银行取款回钱包（--yes 才提交）")

@@ -35,7 +35,7 @@ A Cookie is the login token your browser stores after signing in to minebbs.com.
 - **在线时长挂机**：每 3–6 分钟带 Cookie 轮流访问 `/`、`/whats-new/`、`/forums/water/`。论坛按相邻两次访问的间隔累计在线时长，默认 24 小时保持在线；也可切换为按计划上下线（上线时刻、在线时长、休息时长）。
 - **守护进程**：每日任务在 `07:30–11:30` 窗口内按正态分布取时刻；红包巡检每 45–110 分钟随机一次，避开 `00:30–07:00`；在线心跳全天运行；`daemon.log` 超过 2MB 自动轮转。
 - **首次启动向导**：未配置 Cookie 时自动进入，说明获取方式并当场验证，再逐项询问常用偏好后保存。
-- **环境自检**：`doctor` 检查 Python 版本、终端、平台、HTTP 后端、目录与 Cookie 状态。
+- **环境自检**：`doctor` 检查 Python 版本、终端、平台、HTTP 后端、目录、Cookie、`config.json` / `state.json` 的 JSON 与 600 权限、残留 `daemon.pid`、上次错误和日志线索；`doctor --online` 额外发一次只读首页请求，区分 WAF 拦截与 Cookie 失效。
 - **交互面板**：主菜单状态卡显示钱包、银行、总资产、日息、签到、在线时长、VIP、社区未读与守护状态。空闲时按 `ui.live_refresh_seconds` 拉取最新数据并整帧重绘，按键立即响应；终端低于 38 行或完整帧超高时自动切换为单张「今日状态」紧凑卡，20 行左右仍显示完整菜单。整帧一次写出并清空回滚缓冲。主菜单支持 `1-9` 数字键直达，`↑` `↓` 或 `j` `k` 移动。
 - **账户中心（6 分页看板）**：`[04]` 进入，`←` `→` / `h` `l` / `Tab` / `PgUp` `PgDn` / `Home` `End` 或 `1-6` 切页，`r` 刷新，`q` 返回。方向键兼容 CSI、SS3 与带参数序列，手机远程终端慢速发包也能识别。
   - **总览**：钱包、银行、日息、签到、在线、VIP、社区与守护状态集中展示；
@@ -43,11 +43,11 @@ A Cookie is the login token your browser stores after signing in to minebbs.com.
   - **VIP**：显示会员状态、到期倒计时、自动续费状态与页面里的全部套餐；有效期内页面只显示已购月度时，会按官方公告补出半年 / 年度参考档位并标注「公告价」（不生成购买入口）；多套餐时 `↑` `↓` 切换并保存偏好，`v` 切换自动续费（需确认），`n` 按所选套餐尝试续费（有效期内无入口会直接提示，不提交）；
   - **社区**：未读提醒、最近私信与我的资源概要；
   - **排行**：按金粒、发帖、资源等维度查看榜单，`↑` `↓` 切换；
-  - **商店**：工具商店商品名称、库存、价格、售罄状态与购物车件数 / 金额；`b` 买商品走真实购物车结算（详情页核对价格、余额、可购买用户组与限购 → 加入购物车 → 付款台提交购买 → 核验背包与扣款），支持 `17` 或 `17x2` 输入数量，确认框显示总价与限制提示，余额不足直接拦下并显示差额，失败会显示站点返回的具体原因并清理本次加购；`x` 清空购物车（需确认）；售罄 / 下架 / 不存在商品直接拦截；`d` 在任意分页快捷存银行。
+  - **商店**：工具商店商品名称、库存、价格、售罄状态与购物车件数 / 金额；`b` 买商品走真实购物车结算（详情页核对价格、库存、余额、可购买用户组与限购 → 加入购物车 → 付款台提交购买 → 核验背包与扣款），支持 `17` 或 `17x2` 输入数量，确认框显示总价与限制提示，库存不足 / 余额不足在确认前直接拦下并显示原因，失败会显示站点返回的具体原因并清理本次加购；`x` 清空购物车（需确认）；售罄 / 下架 / 不存在商品直接拦截；`d` 在任意分页快捷存银行。
 - **VIP 与自动续费**：读取 `/account/upgrades` 的会员状态、到期时间与页面上的所有套餐（名称、价格、币种、周期、升级 ID、购买入口；不假定只有月卡）。官方公告的档位为月度 1000 金粒/月、半年 5000 金粒/半年、年度 10000 金粒/年；会员有效期内页面只渲染已购套餐时，程序用这份公告目录补齐展示并标注「公告价」，不生成购买入口；到期后页面列出真实可购项时以页面价格和入口为准并自动合并。开启 `vip.auto_renew` 后，在面板启动、一键执行和每日流程开头检查续费窗口（默认到期前 2 天）；余额满足保留线时按所选套餐续费并刷新状态。`vip.preferred_plan` 可填套餐名或升级 ID；留空优先当前套餐，当前套餐有效但页面没有续费入口时不会自动换购其他档位，已到期或没有当前套餐时选最便宜的可购套餐。同一天只自动续一次，WAF 或异常不写入当天完成标记。
 - **积分账本与资源销售统计**：翻阅 `/credits/transactions/` 多页流水，按签到、红包、资源出售、银行存取、转账等事件汇总，统计资源销售收入与占比；`ledger --csv` 导出明细。
 - **社区互动与提醒**：抓取 `/account/alerts` 未读提醒、最近私信、我的资源列表；`rank` 支持多维度榜单；`report` 生成最近 N 天周报，`--offline` 仅使用本地流水。
-- **工具商店与自动顶贴 / 高亮**：解析 `/tool-shop/` 商品列表（跳过头像链接取标题，识别售罄/下架状态）、商品详情、付款台与背包；详情页读取「价格信息」价格行、「可购买用户组」、限购、库存与钱包余额；`shop buy <id> [--quantity N]` 按真实流程「详情预检 → 加入购物车 → 付款台 `/tool-shop/checkout/update` 提交 `purchase` → 背包 / 钱包核验」，只结算目标商品，数量乘价先查余额，失败自动移出本次加购；`shop cart` 查看购物车、`shop clear` 清空；XenForo JSON / HTML 错误原样显示，售罄/下架/限额商品不提交。开启 `shop.auto_bump` / `shop.auto_highlight` 后，按主题每天尝试一次，顶贴与高亮各自设置每日预算，余额低于保留线时跳过。
+- **工具商店与自动顶贴 / 高亮**：解析 `/tool-shop/` 商品列表（跳过头像链接取标题，识别售罄/下架状态）、商品详情、付款台与背包；详情页读取「价格信息」价格行、「可购买用户组」、限购、库存与钱包余额；`shop buy <id> [--quantity N]` 按真实流程「详情预检 → 加入购物车 → 付款台 `/tool-shop/checkout/update` 提交 `purchase` → 背包 / 钱包核验」，只结算目标商品，数量非法直接拒绝，数量超过详情页库存或余额不足在购买页前拦下，失败自动移出本次加购；`shop cart` 查看购物车、`shop clear` 清空；XenForo JSON / HTML 错误原样显示，售罄/下架/限额商品不提交。开启 `shop.auto_bump` / `shop.auto_highlight` 后，按主题每天尝试一次，顶贴与高亮各自设置每日预算，余额低于保留线时跳过。
 - **取款与转账**：`withdraw` 从银行取回指定金额，支持 `--all` 与 `--dry-run`；`transfer` 向指定用户转账（需确认）。开启 `transfer.auto_enabled` 后，按收款人列表、单次金额、每日次数与保留线自动转账。
 - **自动任务入口**：`run`、守护进程与面板一键执行在开头按配置处理 VIP 自动续费、自动转账、自动顶贴与高亮，每步输出回执。写操作默认关闭，在设置页开启时需二次确认并显示预算、收款人与主题配置提示。
 - **配置文件**：112 项行为参数集中在 `config.json`。`config` 打印带批注的当前配置，`config --set key=value` 修改单项并保存，`config.schema.json` 为编辑器提供补全与校验。
@@ -89,7 +89,7 @@ curl -fsSL https://raw.githubusercontent.com/Caesar1486/minebbs-auto/main/instal
 如果 `raw.githubusercontent.com` 解析不了（部分移动网络会出现），可改用 jsDelivr 镜像。下面的地址带当前版本标签，各节点内容一致；安装脚本内部会解析最新版本并依次尝试四个精确版本节点：
 
 ```bash
-curl -fsSL https://cdn.jsdelivr.net/gh/Caesar1486/minebbs-auto@v2.6.8/install.sh | sh
+curl -fsSL https://cdn.jsdelivr.net/gh/Caesar1486/minebbs-auto@v2.6.9/install.sh | sh
 ```
 
 **Windows**（PowerShell）：
@@ -207,7 +207,7 @@ python3 minebbs_auto.py
 | `python3 minebbs_auto.py history [N] [--json]` | 查看最近 N 条执行记录（默认 15，最多 200） |
 | `python3 minebbs_auto.py daemon start\|stop\|status\|run\|log` | 管理后台守护进程 |
 | `python3 minebbs_auto.py config [--json] [--set key=value ...]` | 打印当前生效配置和每项说明（`--json` 输出脱敏 JSON）；`--set` 直接改单项并保存，拒绝 `cookies*` 与未知键 |
-| `python3 minebbs_auto.py doctor [--no-install]` | 环境自检，默认缺依赖时自动安装 |
+| `python3 minebbs_auto.py doctor [--online]` | 环境自检；`--online` 额外发一次只读首页请求检查 Cookie 与 WAF 状态 |
 | `python3 minebbs_auto.py autostart enable\|disable\|status` | 配置开机自启（Termux:Boot / systemd 用户服务 / launchd / Windows 计划任务） |
 | `python3 minebbs_auto.py update [--check] [--force]` | 检查并更新 `minebbs_auto.py`：优先请求 GitHub Release，不通时从 jsDelivr 元数据解析最新版本并尝试四个精确版本节点，采用版本号最高且不低于当前的载荷；`--force` 同样拒绝降级 |
 

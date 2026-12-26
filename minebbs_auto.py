@@ -87,7 +87,7 @@ import urllib.parse
 import urllib.request
 from datetime import datetime, timedelta
 
-VERSION = "2.6.12"
+VERSION = "2.6.13"
 BASE = "https://www.minebbs.com"
 
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -6573,12 +6573,13 @@ class App:
         """菜单 04：账户中心（6 个分页的完整动态看板）。
 
         分页：1 总览 / 2 账本 / 3 VIP / 4 社区 / 5 排行 / 6 商店。
-        键位：← → / h l / Tab / PgUp PgDn / Home End 或 1-6 切页；↑ ↓ 选择
-             条目并自动滚动（排行页换榜，VIP 多套餐页换套餐）；r 刷新当前
-             页；m 在排行页查询我的排名；
+        键位：← → / h l / Tab / PgUp PgDn / Home End 切页，其他分页也可用
+             1-6 切页；↑ ↓ 选择条目并自动滚动（排行页换榜，VIP 多套餐页换
+             套餐）；r 刷新当前页；m 在排行页查询我的排名；排行页数字 1-9
+             进入选榜待选，回车按缓存查看，无待选时回车返回主菜单；
              总览页 d 立刻存银行、w 从银行取款；
              账本页 c 导出 CSV；VIP 页 v 开关自动续费、n 立刻尝试续费；
-             商店页 b 买商品（必须二次确认）；q / Esc / 回车返回主菜单。
+             商店页 b 买商品（必须二次确认）；q / Esc 返回主菜单。
         总览页按 ui.live_refresh_seconds 自动刷新，其他分页按需拉取并缓存。
         整个交互期间保持终端 raw 模式，刷新或等待网络时按键不会被回显。
         """
@@ -6610,7 +6611,7 @@ class App:
             "cart": None, "last_fetch": 0.0, "comm": None, "vip_plan": "",
             "shop_page": 0, "shop_detail": None,
             "scroll": {}, "cursor": {}, "sel_count": 0, "sel_lines": [],
-            "rank_boards": None, "rank_cache": {},
+            "rank_boards": None, "rank_cache": {}, "rank_pick": None,
         }
 
         # ---- 各分页的数据加载（不发动画，safe_load 负责包 try / spin） ----
@@ -6692,8 +6693,9 @@ class App:
         def _load_rank():
             """排行榜：首次只拉榜单首页（1 次请求），换榜用缓存，按 m 才翻页查我。
 
-            榜单列表缓存在 meta["rank_boards"]，↑↓ 换榜或再次进入排行页不再请求
-            榜单首页。若当前榜单前 5 里出现自己的 UID，直接把名次存入 rank_cache；
+            榜单列表缓存在 meta["rank_boards"]，↑↓ 换榜、数字 + 回车换榜或再次进入
+            排行页不再请求榜单首页。若当前榜单前 5 里出现自己的 UID，直接把
+            名次存入 rank_cache；
             不在前 5 时提示「按 m 查我的排名」，避免每次切榜都顺序翻最多
             community.rank_max_pages 页成员列表。
             """
@@ -7151,7 +7153,11 @@ class App:
             return secs
 
         def sections_rank():
-            """排行分页：当前榜单前 5、我的排名与全部榜单名称。"""
+            """排行分页：当前榜单前 5、我的排名与带序号的榜单列表。
+
+            榜单列表最多展示前 9 个并带序号，当前榜标「当前」，数字待选榜标
+            「回车查看」；超过 9 个时提示其余榜单用 ↑↓ 切换。
+            """
             rk = meta.get("rank")
             keys = rank_keys
             cur_key = meta.get("rank_key") or keys[0]
@@ -7163,7 +7169,8 @@ class App:
             boards = rk.get("boards") or {}
             board = boards.get(cur_key) or {}
             title = board.get("title") or cur_key
-            lines = [fg(cut("榜单 %d/%d · %s（↑↓ 换榜 · m 查我）" % (idx + 1, len(keys), title)), GOLD)]
+            lines = [fg(cut("榜单 %d/%d · %s（数字+回车换榜）" % (
+                idx + 1, len(keys), title)), GOLD)]
             top = board.get("top") or []
             if not top:
                 lines.append(dim("（这个榜没解析出成员）"))
@@ -7180,13 +7187,26 @@ class App:
             else:
                 lines.append(dim(cut("我的排名：" + (rk.get("reason") or "按 m 查询"))))
             secs = [("排行榜", lines)]
-            all_names = []
-            for k in keys[:8]:
-                b = boards.get(k)
-                if b:
-                    all_names.append("%s(%s)" % (b.get("title") or k, k))
-            if all_names:
-                secs.append(("全部榜单", [dim(cut(" · ".join(all_names)))]))
+            pick = meta.get("rank_pick")
+            board_lines = []
+            for i, k in enumerate(keys[:9]):
+                b = boards.get(k) or {}
+                b_title = b.get("title") or ""
+                if b_title and b_title != k:
+                    label = "%s (%s)" % (b_title, k)
+                else:
+                    label = b_title or k
+                if pick == i:
+                    board_lines.append(fg(cut("→ %d. %s · 回车查看" % (i + 1, label)), GOLD))
+                elif k == cur_key:
+                    board_lines.append(fg(cut("● %d. %s · 当前" % (i + 1, label)), GREEN))
+                else:
+                    board_lines.append(dim(cut("  %d. %s" % (i + 1, label))))
+            if not board_lines:
+                board_lines = [dim("（没有配置榜单）")]
+            if len(keys) > 9:
+                board_lines.append(dim(cut("… 另有 %d 个，用 ↑↓ 换榜" % (len(keys) - 9))))
+            secs.append(("全部榜单（数字选榜，回车查看）", board_lines))
             return secs
 
         SHOP_PAGE_SIZE = 10
@@ -7328,7 +7348,7 @@ class App:
                 "ledger": "←→/1-6 切页 · ↑↓ 选择 · c 导出 CSV · r 重算 · q 返回",
                 "vip": vip_full,
                 "community": "←→/1-6 切页 · ↑↓ 滚动 · r 刷新 · q 返回",
-                "rank": "←→/1-6 切页 · ↑↓ 换榜 · m 查我 · r 刷新 · q 返回",
+                "rank": "←→ 切页 · 数字选榜+回车 · ↑↓ 换榜 · m 查我 · r 刷新 · q 返回",
                 "shop": "←→/1-6 切页 · ↑↓ 选择 · n/p 翻页 · v 详情 · b 买 · x 清车 · q 返回",
             }[tab]
             short = {
@@ -7336,7 +7356,7 @@ class App:
                 "ledger": "←→ 切页 · ↑↓ 选择 · c 导出 · r 刷新 · q 返回",
                 "vip": vip_short,
                 "community": "←→ 切页 · ↑↓ 滚动 · r 刷新 · q 返回",
-                "rank": "←→ 切页 · ↑↓ 换榜 · m 查我 · r 刷新 · q 返回",
+                "rank": "←→切页 · 数字+回车换榜 · m查我 · q返回",
                 "shop": "←→切页 · ↑↓选择 · n/p翻页 · v详情 · b买 · q返回",
             }[tab]
             return full if dw(full) <= cols - 2 else short
@@ -7460,6 +7480,7 @@ class App:
             meta["tab"] = cur
             meta["note"] = ""
             meta["err"] = ""
+            meta["rank_pick"] = None
             if cur not in meta["loaded"]:
                 if not safe_load(cur, first=True):
                     if exit_if_auth():
@@ -7501,7 +7522,32 @@ class App:
                 return
             if key is None:
                 continue
-            if key in ("q", "esc", "enter"):
+            if key in ("q", "esc"):
+                return
+            if key == "enter":
+                # 排行页有数字待选时提交换榜（读缓存）；其余情况回车沿用返回主菜单。
+                if cur == "rank" and meta.get("rank_pick") is not None:
+                    try:
+                        idx = int(meta.get("rank_pick"))
+                    except (TypeError, ValueError):
+                        idx = -1
+                    meta["rank_pick"] = None
+                    if 0 <= idx < len(rank_keys):
+                        cur_key = meta.get("rank_key") or rank_keys[0]
+                        if idx == (rank_keys.index(cur_key) if cur_key in rank_keys else 0):
+                            title = (((meta.get("rank") or {}).get("boards") or {})
+                                     .get(cur_key) or {}).get("title") or cur_key
+                            meta["note"] = "当前已是：%s" % title
+                        else:
+                            meta["rank_key"] = rank_keys[idx]
+                            if meta.get("rank_boards"):
+                                _load_rank()
+                            else:
+                                refresh_current(False)
+                            title = (((meta.get("rank") or {}).get("boards") or {})
+                                     .get(meta["rank_key"]) or {}).get("title") or meta["rank_key"]
+                            meta["note"] = "已切到：%s" % title
+                    continue
                 return
             if key == "k":
                 key = "up"
@@ -7520,15 +7566,31 @@ class App:
                 if not switch_to(target):
                     return
                 continue
-            if len(str(key)) == 1 and str(key) in "123456":
-                if not switch_to(int(key) - 1):
-                    return
-                continue
+            if len(str(key)) == 1 and str(key).isdigit():
+                # 排行页数字 1-9 用于选榜，不切分页；其他分页数字 1-6 仍切页。
+                if cur == "rank":
+                    idx = int(str(key)) - 1
+                    if 0 <= idx < min(len(rank_keys), 9):
+                        meta["rank_pick"] = idx
+                        b = ((meta.get("rank") or {}).get("boards") or {}).get(rank_keys[idx]) or {}
+                        title = b.get("title") or rank_keys[idx]
+                        meta["note"] = "已选第 %d 个：%s，按回车查看" % (idx + 1, title)
+                    elif idx < 0 or str(key) == "0":
+                        meta["note"] = "没有第 %s 个榜单（共 %d 个）" % (str(key), len(rank_keys))
+                    else:
+                        meta["note"] = "没有第 %s 个榜单（共 %d 个，用 ↑↓ 换榜）" % (
+                            str(key), len(rank_keys))
+                    continue
+                if str(key) in "123456":
+                    if not switch_to(int(key) - 1):
+                        return
+                    continue
             if key == "r":
                 # 排行榜刷新重新拉榜单首页并清掉手动查排名缓存；总览强制全量刷新。
                 if cur == "rank":
                     meta["rank_boards"] = None
                     meta["rank_cache"] = {}
+                    meta["rank_pick"] = None
                 if cur == "overview":
                     self.last_live = 0
                 if not refresh_current(False):
@@ -7748,6 +7810,7 @@ class App:
                 continue
             if cur == "rank" and key in ("up", "down"):
                 # 换榜只读缓存的榜单字典，不发网络请求；首次未缓存时 _load_rank 拉一次。
+                meta["rank_pick"] = None
                 idx = rank_keys.index(meta["rank_key"]) if meta["rank_key"] in rank_keys else 0
                 idx = (idx + (1 if key == "down" else -1)) % len(rank_keys)
                 meta["rank_key"] = rank_keys[idx]

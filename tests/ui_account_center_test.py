@@ -273,7 +273,7 @@ ma.ask_yn = lambda prompt, default=True: True
 app._pause = lambda: None
 '''
     raw, rc = run_pty(build_code(
-        ["3", "v", "v", "2", "c", "5", "down", "1", "d", "6", "b", "q"],
+        ["3", "v", "v", "2", "c", "5", "down", "home", "d", "6", "b", "q"],
         extra=extra, answers=["17", "y"]), 36, 48, timeout=20)
     scr = screen_from(raw, 36, 48)
     m = re.search(r"STATS=(\{.*?\})", raw)

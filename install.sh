@@ -35,17 +35,51 @@ if [ -t 1 ] && [ "${TERM:-}" != "dumb" ]; then
     TTY_UI=1
 fi
 
-# 轮询间隔（毫秒）与终端列数，进度行按列数选宽/窄两套格式，始终只占一行
+# 轮询间隔（毫秒）；进度行始终只占一行、原地刷新，列数探测不到时按 80 列处理
 TICK_MS=100
 sleep 0.1 2>/dev/null || TICK_MS=1000
 COLS=80
-if command -v stty >/dev/null 2>&1 && [ -r /dev/tty ]; then
-    _sz=$(stty size </dev/tty 2>/dev/null)
-    _c=${_sz#* }
-    case "$_c" in
+
+term_cols() {  # 取终端列数：COLUMNS → tput → stty → Python shutil，取不到用 80
+    c=""
+    case "${COLUMNS:-}" in
         ''|*[!0-9]*) ;;
-        *) [ "$_c" -ge 30 ] && COLS=$_c ;;
+        *) [ "$COLUMNS" -ge 20 ] && c="$COLUMNS" ;;
     esac
+    if [ -z "$c" ] && command -v tput >/dev/null 2>&1; then
+        c=$(tput cols 2>/dev/null) || c=""
+    fi
+    if [ -z "$c" ] && command -v stty >/dev/null 2>&1; then
+        for _sz in "$(stty size </dev/tty 2>/dev/null)" "$(stty size <&1 2>/dev/null)"; do
+            _v=${_sz#* }
+            case "$_v" in
+                ''|*[!0-9]*) ;;
+                *) [ "$_v" -ge 20 ] && [ "$_v" -le 1000 ] && c="$_v" && break ;;
+            esac
+        done
+    fi
+    if [ -z "$c" ] && [ -n "${PY:-}" ]; then
+        c=$("$PY" - <<'PYEOF' 2>/dev/null
+import os
+try:
+    print(os.get_terminal_size(2).columns)
+except OSError:
+    try:
+        print(os.get_terminal_size(os.open("/dev/tty", os.O_RDONLY)).columns)
+    except OSError:
+        print(80)
+PYEOF
+) || c=""
+    fi
+    case "$c" in
+        ''|*[!0-9]*) c=80 ;;
+        *) [ "$c" -lt 20 ] || [ "$c" -gt 1000 ] && c=80 ;;
+    esac
+    printf '%s' "$c"
+}
+
+if [ "$TTY_UI" = "1" ]; then
+    trap 'printf "\033[?25h"' EXIT
 fi
 
 info() { printf '  %s\n' "$*"; }
@@ -269,22 +303,21 @@ spin_char() {  # 帧号 → 旋转一格：| / - \
     esac
 }
 
-draw_bar() {  # 进度行：draw_bar 文件名 已下载字节 总字节 帧号；始终单行原地刷新
+draw_bar() {  # draw_bar 文件名 已下载字节 总字节 帧号；始终只画一行、原地覆盖
     label="$1"; now="$2"; total="$3"; frame="${4:-0}"
     spin=$(spin_char "$frame")
 
-    dots=""
-    pct=-1
+    pct=0; n=0
     if [ "$total" -gt 0 ]; then
         pct=$((now * 100 / total))
         [ "$pct" -gt 100 ] && pct=100
         [ "$pct" -lt 0 ] && pct=0
         n=$((pct * 5 / 100))  # 20% 一个点，最多 5 个
-        i=0
-        while [ "$i" -lt "$n" ]; do dots="${dots}."; i=$((i + 1)); done
     fi
-    head="$spin"
-    [ -n "$dots" ] && head="$dots $spin"
+    dots=""
+    i=0
+    while [ "$i" -lt "$n" ]; do dots="${dots}."; i=$((i + 1)); done
+    if [ -n "$dots" ]; then head="$dots $spin"; headw=$((n + 2)); else head="$spin"; headw=1; fi
 
     # 网速按轮询帧数估算：已下载字节 / 已过时间
     speed=0
@@ -292,9 +325,7 @@ draw_bar() {  # 进度行：draw_bar 文件名 已下载字节 总字节 帧号�
         speed=$((now * 1000 / (frame * TICK_MS)))
     fi
     speed_txt="—"
-    [ "$speed" -gt 0 ] && speed_txt="$(human_size "$speed")/s"
-    speed_short="—"
-    [ "$speed" -gt 0 ] && speed_short="$(size_short "$speed")/s"
+    [ "$speed" -gt 0 ] && speed_txt="$(size_short "$speed")/s"
 
     eta=""
     if [ "$total" -gt 0 ] && [ "$speed" -gt 0 ]; then
@@ -307,33 +338,37 @@ draw_bar() {  # 进度行：draw_bar 文件名 已下载字节 总字节 帧号�
         fi
     fi
 
-    if [ "$COLS" -ge 78 ]; then
-        # 宽终端：文件名 + 完整信息
-        if [ "$total" -gt 0 ]; then
-            if [ -n "$eta" ]; then
-                printf '\r  %s %s (已下载 %d%% · %s · %s · 剩余 %s)\033[K' \
-                    "$head" "$label" "$pct" "$(size_pair "$now" "$total")" "$speed_txt" "$eta"
-            else
-                printf '\r  %s %s (已下载 %d%% · %s · %s)\033[K' \
-                    "$head" "$label" "$pct" "$(size_pair "$now" "$total")" "$speed_txt"
-            fi
+    # 括号内容统一用紧凑写法，列宽按显示宽度估算（中文按 2 列计）
+    if [ "$total" -gt 0 ]; then
+        pair=$(size_pair_short "$now" "$total")
+        if [ -n "$eta" ]; then
+            body="(${pct}% · $pair · $speed_txt · 剩$eta)"
+            bodyw=$((14 + ${#pct} + ${#pair} + ${#speed_txt} + ${#eta}))
         else
-            printf '\r  %s %s (已下载 %s · %s)\033[K' "$head" "$label" "$(human_size "$now")" "$speed_txt"
+            body="(${pct}% · $pair · $speed_txt)"
+            bodyw=$((9 + ${#pct} + ${#pair} + ${#speed_txt}))
         fi
     else
-        # 窄终端（44 列）：不显示文件名，信息收进括号，保证一行
-        if [ "$total" -gt 0 ]; then
-            if [ -n "$eta" ]; then
-                printf '\r  %s (%d%% · %s · %s · 剩%s)\033[K' \
-                    "$head" "$pct" "$(size_pair_short "$now" "$total")" "$speed_short" "$eta"
-            else
-                printf '\r  %s (%d%% · %s · %s)\033[K' \
-                    "$head" "$pct" "$(size_pair_short "$now" "$total")" "$speed_short"
-            fi
-        else
-            printf '\r  %s (已下载 %s · %s)\033[K' "$head" "$(size_short "$now")" "$speed_short"
-        fi
+        now_txt=$(size_short "$now")
+        body="(已下载 $now_txt · $speed_txt)"
+        bodyw=$((12 + ${#now_txt} + ${#speed_txt}))
     fi
+
+    base=$((2 + headw + 1 + bodyw))
+    if [ $((base + ${#label} + 1)) -lt "$COLS" ]; then
+        line="  $head $label $body"       # 放得下就带文件名
+    elif [ "$base" -lt "$COLS" ]; then
+        line="  $head $body"              # 窄终端省略文件名，其余信息保留
+    elif [ "$total" -gt 0 ] && [ -n "$eta" ] && [ $((2 + headw + 1 + 9 + ${#pct} + ${#pair} + ${#speed_txt})) -lt "$COLS" ]; then
+        line="  $head (${pct}% · $pair · $speed_txt)"   # 再窄就去掉剩余时间
+    elif [ "$total" -gt 0 ] && [ $((2 + headw + 1 + 6 + ${#pct})) -lt "$COLS" ]; then
+        line="  $head (${pct}%)"
+    else
+        line="  $head"
+    fi
+    [ "$line" = "${LAST_LINE:-}" ] && return 0
+    LAST_LINE="$line"
+    printf '\r%s\033[K' "$line"
 }
 
 fetch_show() {  # 带进度下载：fetch_show URL DEST 文件名；成功返回 0
@@ -348,6 +383,8 @@ fetch_show() {  # 带进度下载：fetch_show URL DEST 文件名；成功返回
     fetch "$url" "$dest" </dev/null >/dev/null 2>&1 &
     dpid=$!
     frame=0
+    LAST_LINE=""
+    printf '\033[?25l'
     draw_bar "$label" 0 "$total" 0
     while kill -0 "$dpid" 2>/dev/null; do
         now=$(file_size "$dest")
@@ -360,14 +397,15 @@ fetch_show() {  # 带进度下载：fetch_show URL DEST 文件名；成功返回
     now=$(file_size "$dest")
     if [ "$rc" -eq 0 ] && [ "$now" -gt 0 ]; then
         draw_bar "$label" "$now" "$total" "$frame"
-        printf '\r\033[K'
+        printf '\033[?25h\r\033[K'
         return 0
     fi
-    printf '\r\033[K'
+    printf '\033[?25h\r\033[K'
     return 1
 }
 
 step "下载程序到 $DIR"
+COLS=$(term_cols)
 mkdir -p "$DIR" || die "创建目录失败：$DIR"
 for f in $FILES; do
     tmp="$DIR/.$f.download"

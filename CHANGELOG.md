@@ -2,6 +2,14 @@
 
 格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [2.3.7] - 2026-12-26
+
+### 改进
+- 进度行统一成更清爽的紧凑写法：`.. / minebbs_auto.py (56% · 82/146K · 51K/s · 剩1s)`，宽窄终端同一套格式，不再分两套措辞。
+- 终端列数探测更稳：依次看 `COLUMNS`、`tput`、`stty`（`/dev/tty` 与 fd 1）和 Python 的 `os.get_terminal_size`，探测不到才按 80 列处理。
+- 按实际列宽选显示档位（带文件名 → 省文件名 → 省剩余时间 → 只留百分比），每行宽度都小于终端列数，彻底避免进度行折行叠成多行；内容没变的帧不重画，下载时隐藏光标、结束恢复。
+- 修复极窄终端（44 列）下出现的进度行换行滚动问题。
+
 ## [2.3.6] - 2026-12-26
 
 ### 改进
@@ -114,6 +122,7 @@
 ### 新增
 - 每日签到、自动存银行、交互面板、`run` / `status` / `cookie` 命令。
 
+[2.3.7]: https://github.com/Caesar1486/minebbs-auto/compare/v2.3.6...v2.3.7
 [2.3.6]: https://github.com/Caesar1486/minebbs-auto/compare/v2.3.5...v2.3.6
 [2.3.5]: https://github.com/Caesar1486/minebbs-auto/compare/v2.3.4...v2.3.5
 [2.3.4]: https://github.com/Caesar1486/minebbs-auto/compare/v2.3.3...v2.3.4

@@ -2,6 +2,31 @@
 
 格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [2.6.15] - 2026-12-26
+
+### 修复
+
+- 修复红包搜索只取搜索结果第 1 页的问题：`search_threads()` 读取搜索页 `_xfToken` 后 POST `/search/search`，解析跳转的 `/search/<id>/`，并按页码顺序翻完后续分页，按 URL 去重；每页遇到雷池 WAF 仍抛出 `WafBlocked` 交给上层退避。
+- 修复红包候选超过单轮上限后直接丢失的问题：`scan_red_packets()` 把新发现候选插到 `state["red_queue"]` 队首，旧队列保留继续消化，按 `max_threads_per_scan` 与 `scan_timeout_seconds` 分批处理，失败候选回队尾。`DEFAULT_STATE` 新增 `red_queue`，旧 `state.json` 载入时自动补齐。
+- 修复同一帖子存在多个 `openBonus` 表单时只提交第一个的问题：新增 `find_bonus_forms()` 返回全部带 token 的表单并依次领取，`find_bonus_form()` 保留为返回首个的兼容入口。
+- 修复最新回复与水区版块列表解析不兼容真实标题锚点的问题：新增 `parse_thread_links()`，优先匹配带 `data-tp-primary="on"`、允许嵌套标签的标题锚点，搜索页等无该属性的页面回退普通 `/threads/` 链接并过滤 `/page-N` 翻页链接。
+
+### 变更
+
+- `discover_red_threads()` 新增 `full` 参数：普通模式仍每轮轮换一个搜索关键词，但翻完该关键词的全部搜索页；`full=True` 遍历全部关键词的全部分页与水区 `1..forum_total_pages`（默认 40 页），不移动 `search_cursor` / `forum_cursor`。`search_threads()` 单关键词最多翻 20 页。
+- `scan_red_packets()` 新增 `full` 参数：`full=True` 时跳过所有已检查过的帖子，不限帖数与重新检查间隔，收工后队列剩余的候选留待下轮。`cmd_scan` 与 `scan` 子命令新增 `--all`，对应帮助文案「全量巡检：遍历全部关键词搜索页和水区历史页，只处理未检查过的主题，不限帖数与时间」；巡检结果新增 `queued`，命令行输出提示队列剩余候选。
+- 移除红包巡检外层多余的 `human_pause`，翻页只保留 HTTP 客户端内置的 `http.pace_min`–`http.pace_max` 间隔；领取单个红包前仍有 1.2–3.8 秒停顿。
+
+### 测试
+
+- 新增 `tests/test_v2615.py`（9 项）：版本与文档同步、`find_bonus_forms` 多表单、`parse_thread_links` 嵌套标签与关键词过滤、`search_threads` 多页与去重、后续页 WAF 抛出、`discover_red_threads(full=True)` 全关键词全历史页且不动游标、`red_queue` 跨轮续扫、`full` 跳过已检查且忽略上限、同帖多表单依次领取。
+- 调整 `tests/test_parsers.py` 两处 `discover_red_threads` mock 接受 `full` 参数、`tests/test_v2611.py` 默认状态字段加入 `red_queue`。
+- 全量单测 251 项（`requests` 与 `MINEBBS_HTTP=urllib` 双后端，13 个测试文件）、11 套离线 PTY UI 测试、`pyflakes`、`compileall`、`vermin -t=3.6-`、`sh -n install.sh` 通过。
+
+### 说明
+
+- 版本号升到 2.6.15，`install.sh` / `install.ps1` 回退标签与文档示例同步更新；配置项不变（112 项）。
+
 ## [2.6.14] - 2026-12-26
 
 ### 修复

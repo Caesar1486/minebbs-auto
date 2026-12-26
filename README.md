@@ -30,7 +30,7 @@ A Cookie is the login token your browser stores after signing in to minebbs.com.
 
 - **每日签到**：读取首页签到卡片状态，未签到时提交 `mjc-signin-form`，单次 +50 金粒。
 - **自动存银行**：签到、红包巡检、面板启动与刷新后按 `bank.auto_deposit` 把整数余额转入银行；`bank.deposit_reserve` 控制钱包保留零钱，设为 0 时仅保留不足 1 金粒的零头。日息 0.05%，复利结算。
-- **红包巡检**：站内多关键词轮换搜索、水区版块页轮转（40 页范围每轮翻 3 页）与最新回复列表三路发现，新旧红包帖均可覆盖。发现 `openBonus` 表单后提交领取，以钱包前后差额确认到账；已检查与已领记录写入状态文件，避免重复提交。单轮默认 60 秒上限（`red_packet.scan_timeout_seconds`，0 = 不限），到点收工并输出本轮结果。
+- **红包巡检**：最新回复列表、站内关键词搜索（每轮翻完当前关键词的全部搜索页，最多 20 页）、水区版块页轮转（40 页范围每轮翻 3 页）三路发现。发现的候选写入 `state.json` 的 `red_queue` 队列，本轮没轮到的下轮继续，不会因单轮上限丢失；同一帖有多个 `openBonus` 表单时依次领取，以钱包前后差额确认到账；已检查与已领记录写入状态文件。单轮默认 60 秒上限（`red_packet.scan_timeout_seconds`，0 = 不限），到点收工并输出本轮结果。`scan --all` 全量模式遍历全部关键词的全部搜索页与水区历史页，跳过已检查过的帖子，不限帖数与时间。
 - **官方水楼回帖**：只回复版规指定的水楼帖，默认每天 1 帖、间隔至少 4 小时；回复内容从本地语料池随机抽取并做近期去重。
 - **在线时长挂机**：每 3–6 分钟带 Cookie 轮流访问 `/`、`/whats-new/`、`/forums/water/`。论坛按相邻两次访问的间隔累计在线时长，默认 24 小时保持在线；也可切换为按计划上下线（上线时刻、在线时长、休息时长）。
 - **守护进程**：每日任务在 `07:30–11:30` 窗口内按正态分布取时刻；红包巡检每 45–110 分钟随机一次，避开 `00:30–07:00`；在线心跳全天运行；`daemon.log` 超过 2MB 自动轮转。
@@ -89,7 +89,7 @@ curl -fsSL https://raw.githubusercontent.com/Caesar1486/minebbs-auto/main/instal
 如果 `raw.githubusercontent.com` 解析不了（部分移动网络会出现），可改用 jsDelivr 镜像。下面的地址带当前版本标签，各节点内容一致；安装脚本内部会解析最新版本并依次尝试四个精确版本节点：
 
 ```bash
-curl -fsSL https://cdn.jsdelivr.net/gh/Caesar1486/minebbs-auto@v2.6.14/install.sh | sh
+curl -fsSL https://cdn.jsdelivr.net/gh/Caesar1486/minebbs-auto@v2.6.15/install.sh | sh
 ```
 
 **Windows**（PowerShell）：
@@ -189,7 +189,7 @@ python3 minebbs_auto.py
 | 命令 | 说明 |
 |---|---|
 | `python3 minebbs_auto.py run [--jitter] [--no-scan] [--no-water]` | 无人值守跑一轮每日流程；`--jitter` 先随机等 0–`random_delay_max` 秒 |
-| `python3 minebbs_auto.py scan` | 只巡检红包（巡检后按 `bank.auto_deposit` 存银行） |
+| `python3 minebbs_auto.py scan` | 只巡检红包（巡检后按 `bank.auto_deposit` 存银行）；加 `--all` 全量搜索所有关键词分页与历史页，只处理没检查过的帖子 |
 | `python3 minebbs_auto.py deposit` | 立刻按保留零钱设置把钱包闲钱存进银行 |
 | `python3 minebbs_auto.py withdraw <金额> [--all] [--dry-run] [--yes]` | 从银行取回指定金额；`--dry-run` 只检查不提交 |
 | `python3 minebbs_auto.py ledger [--pages N] [--csv] [--out 文件]` | 翻积分流水并按事件汇总；`--csv` 导出到 `exports/` |
@@ -258,7 +258,7 @@ python3 minebbs_auto.py autostart disable   # 关闭并删除配置
 
 改完存盘即生效。终端里跑 `python3 minebbs_auto.py config` 可以看合并后的当前配置和每项批注；`config --json` 输出脱敏 JSON；`config --set shop.auto_bump=true` 可直接改单项并保存。旧版（v2.0.0 及以前）写在顶层的 `auto_deposit` / `deposit_reserve` 读取时会自动迁移进 `bank` 分组。
 
-运行状态保存在 `state.json`（下次执行时间、检查过的帖子、已领红包、水楼记录、在线心跳记录、自动任务回执），每日流程和手动写操作都会追加到 `history.jsonl`，守护日志在 `daemon.log`，导出的流水 CSV 在 `exports/`。这些文件和 `config.json`、`exports/` 都在 `.gitignore` 里。
+运行状态保存在 `state.json`（下次执行时间、检查过的帖子、待检查候选队列 `red_queue`、已领红包、水楼记录、在线心跳记录、自动任务回执），每日流程和手动写操作都会追加到 `history.jsonl`，守护日志在 `daemon.log`，导出的流水 CSV 在 `exports/`。这些文件和 `config.json`、`exports/` 都在 `.gitignore` 里。
 
 ## 隐私
 

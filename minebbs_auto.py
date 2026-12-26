@@ -87,7 +87,7 @@ import urllib.parse
 import urllib.request
 from datetime import datetime, timedelta
 
-VERSION = "2.6.14"
+VERSION = "2.6.15"
 BASE = "https://www.minebbs.com"
 
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -757,6 +757,7 @@ DEFAULT_STATE = {
     "online_cursor": 0,        # 心跳访问路径的游标（轮流访问 online.paths）
     "red_checked": {},
     "red_claimed": [],
+    "red_queue": [],
     "search_cursor": 0,
     "forum_cursor": 1,
     "vip_auto_last_date": "",
@@ -4652,25 +4653,71 @@ def _norm_thread(href):
     return BASE + m.group(1) + "/"
 
 
+def find_bonus_forms(html):
+    """返回页面里所有可提交的红包表单：[{action, post_id, token}, ...]。
+
+    同一主题可能有多楼红包，每个 openBonus 表单都要尝试；缺少 _xfToken 的表单
+    跳过，按 action 去重并保持页面顺序。
+    """
+    out = []
+    seen = set()
+    for m in re.finditer(r'<form[^>]+action="(/posts/(\d+)/openBonus)"[^>]*>(.*?)</form>', html, re.S):
+        action = m.group(1)
+        if action in seen:
+            continue
+        inner = m.group(3)
+        tm = re.search(r'name="_xfToken"[^>]*value="([^"]+)"', inner)
+        if not tm:
+            tm = re.search(r'value="([^"]+)"[^>]*name="_xfToken"', inner)
+        if not tm:
+            continue
+        seen.add(action)
+        out.append({"action": action, "post_id": m.group(2), "token": tm.group(1)})
+    return out
+
+
 def find_bonus_form(html):
-    """帖子里有没有还能领的红包：<form action="/posts/123/openBonus">"""
-    m = re.search(r'<form[^>]+action="(/posts/(\d+)/openBonus)"[^>]*>(.*?)</form>', html, re.S)
-    if not m:
-        return None
-    inner = m.group(3)
-    tm = re.search(r'name="_xfToken"[^>]*value="([^"]+)"', inner)
-    if not tm:
-        tm = re.search(r'value="([^"]+)"[^>]*name="_xfToken"', inner)
-    if not tm:
-        return None
-    return {"action": m.group(1), "post_id": m.group(2), "token": tm.group(1)}
+    """兼容入口：返回页面里第一个可提交的红包表单，没有则返回 None。"""
+    forms = find_bonus_forms(html)
+    return forms[0] if forms else None
 
 
-def search_threads(client, keyword):
-    """用站内搜索接口按关键词检索主题，返回 [(url, title)] 列表，最多 limit 条。
+def parse_thread_links(html, keywords=None):
+    """从主题列表页提取 [(url, title)]，按 URL 去重并保持页面顺序。
 
-    过程：读取搜索页表单 token → POST /search/search → 解析结果链接并去重。
-    WAF 抛 WafBlocked，登录失效由调用方按页面判定处理。
+    优先匹配带 data-tp-primary="on" 的主题标题链接，标题内部允许嵌套
+    span/strong 等标签；页面上没有该属性时退回到普通 /threads/ 链接。
+    keywords 非空时只保留标题包含任一关键词的主题。
+    """
+    anchors = re.findall(
+        r'<a href="(/threads/[^"#]+)"[^>]*data-tp-primary="on"[^>]*>(.*?)</a>',
+        html, re.S)
+    if not anchors:
+        anchors = re.findall(
+            r'<a href="(/threads/[^"#]+)"[^>]*>(.*?)</a>', html, re.S)
+    out = []
+    seen = set()
+    for href, inner in anchors:
+        u = _norm_thread(href)
+        if not u or u in seen:
+            continue
+        title = _unescape_text(re.sub(r"<[^>]+>", " ", inner))
+        title = re.sub(r"\s+", " ", title).strip()
+        if keywords and not any(k in title for k in keywords):
+            continue
+        seen.add(u)
+        out.append((u, title))
+    return out
+
+
+def search_threads(client, keyword, max_pages=20, deadline=None):
+    """用站内搜索接口按关键词检索主题，翻完可用分页后返回 URL 列表。
+
+    过程：读取搜索页表单 token → POST /search/search 拿第一页与搜索 ID →
+    按页面导航继续请求 /search/<id>/?page=N&q=...，最多 max_pages 页。
+    搜索词按相关性排序，每页可能有多条链接指向同一主题，按 URL 去重。
+    deadline 为 time.time() 时间戳时到点停止继续翻页，返回已有结果；
+    WAF 抛 WafBlocked。
     """
     st, html = client.get("/search/")
     if is_waf(st, html):
@@ -4684,10 +4731,32 @@ def search_threads(client, keyword):
     if is_waf(st, html):
         raise WafBlocked()
     out = []
-    for mm in re.finditer(r'href="(/threads/[^"#]+)"', html):
-        u = _norm_thread(mm.group(1))
-        if u and u not in out:
-            out.append(u)
+    seen = set()
+
+    def collect(page_html):
+        """收集一页搜索里的主题 URL，追加到 out 并去重。"""
+        for u, _t in parse_thread_links(page_html):
+            if u not in seen:
+                seen.add(u)
+                out.append(u)
+
+    collect(html)
+    sid_m = re.search(r'/search/(\d+)/', html)
+    if not sid_m:
+        return out
+    sid = sid_m.group(1)
+    q = urllib.parse.quote(str(keyword))
+    for p in range(2, max(1, int(max_pages)) + 1):
+        if deadline is not None and time.time() >= deadline:
+            break
+        if ("page=%d" % p) not in html:
+            break
+        st, html = client.get("/search/%s/?page=%d&q=%s&o=relevance" % (sid, p, q))
+        if is_waf(st, html):
+            raise WafBlocked()
+        if st != 200:
+            break
+        collect(html)
     return out
 
 
@@ -4702,15 +4771,10 @@ def forum_threads(client, forum="water", page_from=1, page_to=2, keywords=None):
             raise WafBlocked()
         if st != 200:
             continue
-        for m in re.finditer(r'<a href="(/threads/[^"#]+)"[^>]*>([^<]{1,80})</a>', html):
-            u = _norm_thread(m.group(1))
-            title = m.group(2).strip()
-            if not u or u in seen:
-                continue
-            if keywords and not any(k in title for k in keywords):
-                continue
-            seen.add(u)
-            out.append((u, title))
+        for u, title in parse_thread_links(html, keywords):
+            if u not in seen:
+                seen.add(u)
+                out.append((u, title))
     return out
 
 
@@ -4725,24 +4789,21 @@ def whats_new_threads(client, keywords, pages=2):
             raise WafBlocked()
         if st != 200:
             continue
-        for m in re.finditer(r'<a href="(/threads/[^"#]+)"[^>]*>([^<]{1,80})</a>', html):
-            u = _norm_thread(m.group(1))
-            title = m.group(2).strip()
-            if not u or u in seen:
-                continue
-            if keywords and not any(k in title for k in keywords):
-                continue
-            seen.add(u)
-            out.append((u, title))
+        for u, title in parse_thread_links(html, keywords):
+            if u not in seen:
+                seen.add(u)
+                out.append((u, title))
     return out
 
 
-def discover_red_threads(client, cfg, state=None, deadline=None):
+def discover_red_threads(client, cfg, state=None, deadline=None, full=False):
     """全站撒网：最新回复 + 关键词搜索 + 水区历史页轮转，返回 {url: title}。
 
     三路来源分别由 red_packet.sources.{whats_new,search,forum_pages} 控制；
     任何一路被 WAF 拦都直接上抛，其他异常只跳过该路。
-    搜索关键词和版块游标存在 state 里，每轮往后挪，逐步翻遍全站。
+    full=False 时搜索每轮轮换一个关键词（翻完该关键词的全部搜索页），水区按
+    forum_cursor 翻 forum_pages_per_scan 页；full=True 时遍历全部关键词的全部
+    搜索页，并翻 1..forum_total_pages 的水区历史页，不移动游标。
     deadline 是 time.time() 的时间戳，到点就停止往后翻，返回已经拿到的候选。
     """
     rp = cfg.get("red_packet", {})
@@ -4751,6 +4812,7 @@ def discover_red_threads(client, cfg, state=None, deadline=None):
     src = rp.get("sources") or {}
     forum = str(rp.get("forum") or "water")
     cands = {}
+    st_s = state if state is not None else {}
 
     def late():
         """本轮发现截止时间是否已到；deadline 为 None 时永不超时。"""
@@ -4768,30 +4830,40 @@ def discover_red_threads(client, cfg, state=None, deadline=None):
         except Exception:
             pass
 
-    # 2) 全站搜索：每轮换一个关键词（省请求，也避开搜索冷却）
-    st_s = state if state is not None else {}
+    # 2) 全站搜索：普通模式每轮换一个关键词，全量模式遍历全部关键词
     if src.get("search", True) and kws and not late():
-        cur = int(st_s.get("search_cursor", 0) or 0)
-        kw = kws[cur % len(kws)]
-        st_s["search_cursor"] = cur + 1
-        try:
-            for u in search_threads(client, kw):
-                cands.setdefault(u, "")
-        except WafBlocked:
-            raise
-        except Exception:
-            pass
-
-    # 3) 水区历史页轮转：很早发但没领完的红包也能翻出来
-    if src.get("forum_pages", True) and not late():
-        cur = int(st_s.get("forum_cursor", 1) or 1)
-        per = int(rp.get("forum_pages_per_scan", 3) or 3)
-        total = max(1, int(rp.get("forum_total_pages", 40) or 40))
-        moved = 0
-        for i in range(per):
+        if full:
+            kw_list = kws
+        else:
+            cur = int(st_s.get("search_cursor", 0) or 0)
+            kw_list = [kws[cur % len(kws)]]
+            st_s["search_cursor"] = cur + 1
+        for kw in kw_list:
             if late():
                 break
-            pg = ((cur - 1 + i) % total) + 1
+            try:
+                for u in search_threads(client, kw, deadline=deadline):
+                    cands.setdefault(u, "")
+                    if late():
+                        break
+            except WafBlocked:
+                raise
+            except Exception:
+                pass
+
+    # 3) 水区历史页：很早发但没领完的红包也能翻出来
+    if src.get("forum_pages", True) and not late():
+        total = max(1, int(rp.get("forum_total_pages", 40) or 40))
+        if full:
+            pages = list(range(1, total + 1))
+        else:
+            cur = int(st_s.get("forum_cursor", 1) or 1)
+            per = int(rp.get("forum_pages_per_scan", 3) or 3)
+            pages = [((cur - 1 + i) % total) + 1 for i in range(per)]
+        moved = 0
+        for pg in pages:
+            if late():
+                break
             try:
                 for u, t in forum_threads(client, forum, pg, pg, title_kws):
                     cands.setdefault(u, t)
@@ -4802,9 +4874,7 @@ def discover_red_threads(client, cfg, state=None, deadline=None):
             except Exception:
                 pass
             moved += 1
-        if moved >= per:
-            st_s["forum_cursor"] = ((cur - 1 + per) % total) + 1
-        else:
+        if not full:
             st_s["forum_cursor"] = ((cur - 1 + moved) % total) + 1
 
     return cands
@@ -4845,28 +4915,30 @@ def _thread_title(html):
     return t
 
 
-def scan_red_packets(client, cfg, state, limit=None, on_msg=None):
-    """巡检一轮红包。返回 {scanned, claimed:[{url,title,amount}], earned, skipped, elapsed, timed_out}
+def scan_red_packets(client, cfg, state, limit=None, on_msg=None, full=False):
+    """巡检一轮红包。返回 {scanned, claimed:[{url,title,amount}], earned, skipped, elapsed, timed_out, queued}
 
-    流程：discover_red_threads 撒网 → 过滤掉 recheck_hours 内看过的帖 →
-    逐个打开找 openBonus 表单 → 提交并对比钱包差额。
-    limit 不传时取 red_packet.max_threads_per_scan。
-    单轮总时长受 red_packet.scan_timeout_seconds 限制（默认 60 秒，0 = 不限），
-    到点就把 timed_out 置 True 收工，不会一直翻下去。
+    流程：discover_red_threads 撒网 → 新候选与 state["red_queue"] 合并 →
+    逐个打开找 openBonus 表单 → 每个表单提交一次并对比钱包前后差额。
+    limit 不传时取 red_packet.max_threads_per_scan；单轮总时长受
+    red_packet.scan_timeout_seconds 限制（默认 60 秒，0 = 不限），到点就把
+    timed_out 置 True 收工，没轮到的候选留在 red_queue 里下次继续。
+    full=True 时做全量巡检：遍历全部关键词搜索页和水区历史页，不限帖数、不限
+    时间，只处理未检查过的候选（跳过 state["red_checked"] 里已有的主题）。
     """
     rp = cfg.get("red_packet", {})
     res = {"scanned": 0, "claimed": [], "earned": 0.0, "skipped": 0,
-           "elapsed": 0.0, "timed_out": False}
+           "elapsed": 0.0, "timed_out": False, "queued": 0}
     if not rp.get("enabled", True):
         res["disabled"] = True
         return res
 
     started = time.time()
-    budget = float(rp.get("scan_timeout_seconds", 60) or 0)
+    budget = 0.0 if full else float(rp.get("scan_timeout_seconds", 60) or 0)
     scan_deadline = started + budget if budget > 0 else None
 
     def late():
-        """本轮巡检是否到达时间上限；scan_timeout_seconds=0 时永不超时。"""
+        """本轮巡检是否到达时间上限；full=True 或 scan_timeout_seconds=0 时永不超时。"""
         return scan_deadline is not None and time.time() >= scan_deadline
 
     checked = state.setdefault("red_checked", {})
@@ -4878,68 +4950,116 @@ def scan_red_packets(client, cfg, state, limit=None, on_msg=None):
         checked = {u: t for u, t in checked.items() if float(t or 0) >= cutoff}
         state["red_checked"] = checked
 
-    cands = discover_red_threads(client, cfg, state, deadline=scan_deadline)
-    limit = int(limit or rp.get("max_threads_per_scan", 16) or 16)
+    cands = discover_red_threads(client, cfg, state, deadline=scan_deadline, full=full)
     recheck = float(rp.get("recheck_hours", 6) or 6) * 3600
     claimed_keep = max(1, int(rp.get("claimed_keep", 200) or 200))
-    tried = 0
-    for url in list(cands.keys()):
-        if tried >= limit:
-            break
-        if late():
-            res["timed_out"] = True
-            break
+    msgs = rp.get("claim_message") or ["感谢楼主的红包！"]
+
+    def skip_checked(url):
+        """是否跳过这个主题：全量模式跳所有看过的，普通模式按 recheck_hours 重检。"""
+        if url not in checked:
+            return False
+        if full:
+            return True
         try:
             last = float(checked.get(url, 0) or 0)
         except Exception:
             last = 0
-        if now - last < recheck:
+        return now - last < recheck
+
+    # 读取/整理持久候选队列；旧字符串条目也兼容
+    queue = state.setdefault("red_queue", [])
+    norm = []
+    qseen = set()
+    for item in queue:
+        if isinstance(item, str):
+            entry = {"url": item, "title": ""}
+        elif isinstance(item, dict):
+            entry = {"url": str(item.get("url") or ""), "title": str(item.get("title") or "")}
+        else:
             continue
+        u = entry["url"]
+        if not u or u in qseen or skip_checked(u):
+            continue
+        qseen.add(u)
+        norm.append(entry)
+    # 新发现的候选插到队首，旧队列排在后面继续消化
+    fresh = []
+    for u, t in cands.items():
+        if not u or u in qseen or skip_checked(u):
+            continue
+        qseen.add(u)
+        fresh.append({"url": u, "title": t or ""})
+    queue[:] = fresh + norm
+
+    limit = 10 ** 9 if full else int(limit or rp.get("max_threads_per_scan", 16) or 16)
+    tried = 0
+    while queue and tried < limit:
+        if late():
+            res["timed_out"] = True
+            break
+        cand = queue[0]
+        url = cand["url"]
+        if skip_checked(url):
+            queue.pop(0)
+            continue
+        queue.pop(0)
         tried += 1
         res["scanned"] += 1
         try:
-            human_pause(1.0, 2.8)
-            if late():
-                res["scanned"] -= 1
-                res["timed_out"] = True
-                break
             st, html = client.get(url)
             if is_waf(st, html):
                 raise WafBlocked()
             if st != 200:
+                # 页面暂时打不开不算已检查，放回队尾下次再试
+                queue.append(cand)
                 continue
-            claim = find_bonus_form(html)
-            if not claim:
-                # 正常打开、确实没有可领表单，才记进「已检查」避免 6 小时内重复翻
+            forms = find_bonus_forms(html)
+            title = _thread_title(html) or cand.get("title") or url
+            if not forms:
+                # 正常打开、确实没有可领表单，才记进「已检查」避免重复翻
                 checked[url] = now
                 continue
-            title = _thread_title(html)
-            human_pause(1.5, 4.5)
-            if late():
-                res["scanned"] -= 1
-                res["timed_out"] = True
-                break
-            msgs = rp.get("claim_message") or ["感谢楼主的红包！"]
-            msg = random.choice(msgs)
-            ok, amt = claim_red_packet(client, claim, url, msg)
-            # 请求已经真实发出并拿到页面（领到 / 已领完都算检查过）；
-            # 网络异常 / 超时 / WAF 不会走到这里，下一次巡检会重试。
+            aborted = False
+            for claim in forms:
+                if late():
+                    res["timed_out"] = True
+                    queue.insert(0, cand)
+                    aborted = True
+                    break
+                try:
+                    ok, amt = claim_red_packet(client, claim, url, random.choice(msgs))
+                except WafBlocked:
+                    raise
+                except Exception as e:  # noqa
+                    # 网络异常 / 超时等没有完成提交，不标记已检查，下轮重试
+                    res.setdefault("errors", []).append(str(e))
+                    queue.insert(0, cand)
+                    aborted = True
+                    break
+                if ok:
+                    item = {"url": url, "title": title, "amount": amt}
+                    res["claimed"].append(item)
+                    res["earned"] = round(res["earned"] + amt, 2)
+                    state.setdefault("red_claimed", []).append(
+                        {"ts": int(time.time()), "url": url, "title": title, "amount": amt})
+                    state["red_claimed"] = state["red_claimed"][-claimed_keep:]
+                    if on_msg:
+                        on_msg(f"领到 {amt:,.2f} 金粒 · {title[:18]}")
+                else:
+                    res["skipped"] += 1
+            if aborted:
+                if res.get("timed_out"):
+                    break
+                continue
+            # 所有表单都提交并拿到页面（领到 / 已领完都算检查过）
             checked[url] = now
-            if ok:
-                item = {"url": url, "title": title or url, "amount": amt}
-                res["claimed"].append(item)
-                res["earned"] = round(res["earned"] + amt, 2)
-                state.setdefault("red_claimed", []).append(
-                    {"ts": int(time.time()), "url": url, "title": item["title"], "amount": amt})
-                state["red_claimed"] = state["red_claimed"][-claimed_keep:]
-                if on_msg:
-                    on_msg(f"领到 {amt:,.2f} 金粒 · {item['title'][:18]}")
-            else:
-                res["skipped"] += 1
         except WafBlocked:
             raise
         except Exception as e:  # noqa
             res.setdefault("errors", []).append(str(e))
+            queue.append(cand)
+    res["queued"] = len(queue)
     res["elapsed"] = round(time.time() - started, 1)
     if scan_deadline is not None and time.time() >= scan_deadline:
         res["timed_out"] = True
@@ -10295,18 +10415,24 @@ def cmd_run(args):
 
 
 def cmd_scan(args):
-    """`scan`：只执行一轮红包巡检并保存状态，巡检后按配置自动存银行。
+    """`scan [--all]`：只执行一轮红包巡检并保存状态，巡检后按配置自动存银行。
 
+    --all 做全量巡检：全部关键词搜索页 + 水区历史页，跳过看过的主题，不限帖数
+    与时间；普通模式按配置轮换搜索关键词并受单轮上限约束。
     输出翻帖数、领取数与金额；WAF 返回 2，登录失效返回 3。
     """
     cfg = load_config()
     state = load_state()
+    full = bool(getattr(args, "all", False))
     try:
         client = MineBBS(cfg)
-        rr = spin("红包巡检 …", lambda: scan_red_packets(client, cfg, state))
+        label = "全量红包巡检 …" if full else "红包巡检 …"
+        rr = spin(label, lambda: scan_red_packets(client, cfg, state, full=full))
         client.sync_cookies()
         save_state(state)
         say(f"翻帖 {rr.get('scanned', 0)} 个 · 领到 {len(rr.get('claimed', []))} 个 · +{rr.get('earned', 0):.2f} 金粒 · 用时 {rr.get('elapsed', 0)}s")
+        if rr.get("queued"):
+            say(f"队列剩余 {rr['queued']} 个候选，下次巡检继续")
         if rr.get("timed_out"):
             say("到时间上限，自动收工：本轮没有新的红包" if not rr.get("claimed") else "到时间上限，已自动收工")
         for c in rr.get("claimed", []):
@@ -10891,7 +11017,8 @@ def main():
     p_run.add_argument("--no-water", action="store_true", help="这轮不去水楼")
     p_run.set_defaults(func=cmd_run)
 
-    p_scan = sub.add_parser("scan", help="只巡检红包")
+    p_scan = sub.add_parser("scan", help="只巡检红包（--all 全量搜索所有关键词页与历史页）")
+    p_scan.add_argument("--all", action="store_true", help="全量巡检：遍历全部关键词搜索页和水区历史页，只处理未检查过的主题，不限帖数与时间")
     p_scan.set_defaults(func=cmd_scan)
 
     p_dep = sub.add_parser("deposit", help="立刻把钱包闲钱存进银行（按留零钱设置）")

@@ -27,14 +27,14 @@ def _read(name):
 
 class V2613Tests(unittest.TestCase):
     def test_version_and_install_fallbacks(self):
-        self.assertEqual(ma.VERSION, "2.6.14")
-        self.assertIn('MIRROR_TAG_FALLBACK="v2.6.14"', _read("install.sh"))
-        self.assertIn('$MirrorTagFallback = "v2.6.14"', _read("install.ps1"))
-        self.assertIn("@v2.6.14/install.sh", _read("README.md"))
-        self.assertIn("@v2.6.14/install.ps1", _read("docs/使用说明.md"))
-        self.assertIn("## [2.6.14]", _read("CHANGELOG.md"))
-        self.assertIn("# MineBBS 金粒管家 · 方案与规范（v2.6.14）", _read("docs/方案与规范.md"))
-        self.assertIn("v2.6.14", _read("docs/测试报告.md"))
+        self.assertEqual(ma.VERSION, "2.6.15")
+        self.assertIn('MIRROR_TAG_FALLBACK="v2.6.15"', _read("install.sh"))
+        self.assertIn('$MirrorTagFallback = "v2.6.15"', _read("install.ps1"))
+        self.assertIn("@v2.6.15/install.sh", _read("README.md"))
+        self.assertIn("@v2.6.15/install.ps1", _read("docs/使用说明.md"))
+        self.assertIn("## [2.6.15]", _read("CHANGELOG.md"))
+        self.assertIn("# MineBBS 金粒管家 · 方案与规范（v2.6.15）", _read("docs/方案与规范.md"))
+        self.assertIn("v2.6.15", _read("docs/测试报告.md"))
 
     def test_rank_number_pick_ui_contract(self):
         src = _read("minebbs_auto.py")

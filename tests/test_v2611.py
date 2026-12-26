@@ -48,13 +48,13 @@ def _leaf_count(data, prefix=""):
 
 class VersionSyncTest(unittest.TestCase):
     def test_version_and_install_fallbacks(self):
-        self.assertEqual(ma.VERSION, "2.6.14")
-        self.assertIn('MIRROR_TAG_FALLBACK="v2.6.14"', _read("install.sh"))
-        self.assertIn('$MirrorTagFallback = "v2.6.14"', _read("install.ps1"))
-        self.assertIn("@v2.6.14/install.sh", _read("README.md"))
-        self.assertIn("@v2.6.14/install.ps1", _read("docs/使用说明.md"))
-        self.assertIn("## [2.6.14]", _read("CHANGELOG.md"))
-        self.assertIn("# MineBBS 金粒管家 · 方案与规范（v2.6.14）", _read("docs/方案与规范.md"))
+        self.assertEqual(ma.VERSION, "2.6.15")
+        self.assertIn('MIRROR_TAG_FALLBACK="v2.6.15"', _read("install.sh"))
+        self.assertIn('$MirrorTagFallback = "v2.6.15"', _read("install.ps1"))
+        self.assertIn("@v2.6.15/install.sh", _read("README.md"))
+        self.assertIn("@v2.6.15/install.ps1", _read("docs/使用说明.md"))
+        self.assertIn("## [2.6.15]", _read("CHANGELOG.md"))
+        self.assertIn("# MineBBS 金粒管家 · 方案与规范（v2.6.15）", _read("docs/方案与规范.md"))
 
 
 class StateDefaultsTest(unittest.TestCase):
@@ -63,7 +63,7 @@ class StateDefaultsTest(unittest.TestCase):
             "next_daily", "next_scan", "last_daily", "last_daily_date",
             "last_scan", "water_dates", "water_last", "water_used",
             "online_last", "online_next", "online_beats", "online_cursor",
-            "red_checked", "red_claimed", "search_cursor", "forum_cursor",
+            "red_checked", "red_claimed", "red_queue", "search_cursor", "forum_cursor",
             "vip_auto_last_date", "vip_last_renew", "shop_attempts",
             "transfer_today", "last_error",
         }
@@ -146,11 +146,11 @@ class CleanupConsistencyTest(unittest.TestCase):
         ):
             self.assertNotIn(old, plan)
         contrib = _read("CONTRIBUTING.md")
-        self.assertIn("242 项", contrib)
+        self.assertIn("251 项", contrib)
         for doc in ("README.md", "docs/使用说明.md"):
             self.assertNotIn("v2.6.10", _read(doc))
         report = _read("docs/测试报告.md")
-        self.assertIn("v2.6.14", report)
+        self.assertIn("v2.6.15", report)
 
 
 if __name__ == "__main__":

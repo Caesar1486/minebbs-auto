@@ -6,21 +6,31 @@ MineBBS 金粒管家 · minebbs_auto.py
 
 用于管理 MineBBS 账号的日常金粒与社区事务。
 
-    1. 每日签到            +50 金粒
-    2. 红包巡检            搜出还有红包的帖子，点「开」领走
-    3. 官方水楼回帖        版规允许的那个水楼，一天最多一帖
-    4. 自动存银行          钱包零钱取整存进去，吃 0.05% 日息
-    5. 在线挂机            定时带 Cookie 访问页面，累计在线时长
-    6. 守护进程            每天随机时段自己跑，白天不定时巡逻红包
+功能：
+    每日签到 / 自动存银行 / 红包巡检 / 官方水楼回帖 / 在线时长心跳
+    后台守护进程（按随机时段执行每日任务、定时巡检红包、日志轮转）
+    六分页账户中心（总览 / 账本 / VIP / 社区 / 排行 / 工具商店）
+    VIP 查询与续费、银行存取款、工具商店购物车、站内转账
+    积分账本、资源销售统计与周报
+    Cookie 更新与检查、环境自检、开机自启、版本更新
 
 用法：
     python3 minebbs_auto.py                # 交互面板（推荐）
     python3 minebbs_auto.py run            # 无人值守跑一轮每日流程
     python3 minebbs_auto.py scan           # 只巡检红包
+    python3 minebbs_auto.py deposit        # 立刻把钱包闲钱存进银行
     python3 minebbs_auto.py water          # 只去水楼回一帖
     python3 minebbs_auto.py online         # 看在线挂机状态
     python3 minebbs_auto.py online --beat  # 立刻发一次在线心跳
     python3 minebbs_auto.py status         # 账户概览
+    python3 minebbs_auto.py ledger         # 积分账本 / 导出 CSV
+    python3 minebbs_auto.py rank           # 排行榜与我的排名
+    python3 minebbs_auto.py vip            # VIP 状态 / 自动续费 / 续费
+    python3 minebbs_auto.py shop list      # 工具商店 / 背包 / 购物车 / 购买
+    python3 minebbs_auto.py community      # 提醒 / 私信 / 我的资源
+    python3 minebbs_auto.py transfer 用户 金额   # 站内转账（--yes 提交）
+    python3 minebbs_auto.py withdraw 金额  # 从银行取款（--yes 提交）
+    python3 minebbs_auto.py report         # 最近 N 天周报
     python3 minebbs_auto.py daemon start   # 启动后台守护
     python3 minebbs_auto.py daemon stop    # 停止
     python3 minebbs_auto.py daemon status  # 看状态
@@ -6563,8 +6573,9 @@ class App:
         """菜单 04：账户中心（6 个分页的完整动态看板）。
 
         分页：1 总览 / 2 账本 / 3 VIP / 4 社区 / 5 排行 / 6 商店。
-        键位：← → 或 1-6 切页；↑ ↓ 选择条目并自动滚动（排行页换榜，VIP
-             多套餐页换套餐）；r 刷新当前页；m 在排行页查询我的排名；
+        键位：← → / h l / Tab / PgUp PgDn / Home End 或 1-6 切页；↑ ↓ 选择
+             条目并自动滚动（排行页换榜，VIP 多套餐页换套餐）；r 刷新当前
+             页；m 在排行页查询我的排名；
              总览页 d 立刻存银行、w 从银行取款；
              账本页 c 导出 CSV；VIP 页 v 开关自动续费、n 立刻尝试续费；
              商店页 b 买商品（必须二次确认）；q / Esc / 回车返回主菜单。

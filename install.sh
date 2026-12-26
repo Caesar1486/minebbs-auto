@@ -25,7 +25,7 @@ RAW_BASE="https://raw.githubusercontent.com/$REPO/main"
 REL_BASE="https://github.com/$REPO/releases/latest/download"
 # jsDelivr 多节点兜底。具体版本标签在检查完 Python 后解析：优先取 jsDelivr
 # 元数据里的最新版本（精确标签 @vX.Y.Z，各节点内容一致），取不到才用兜底版本。
-MIRROR_TAG_FALLBACK="v2.6.11"
+MIRROR_TAG_FALLBACK="v2.6.12"
 MIRROR_HOSTS="fastly.jsdelivr.net testingcf.jsdelivr.net gcore.jsdelivr.net cdn.jsdelivr.net"
 MIRROR_BASES=""
 FILES="minebbs_auto.py config.example.json config.schema.json"

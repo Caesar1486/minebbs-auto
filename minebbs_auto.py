@@ -77,7 +77,7 @@ import urllib.parse
 import urllib.request
 from datetime import datetime, timedelta
 
-VERSION = "2.6.11"
+VERSION = "2.6.12"
 BASE = "https://www.minebbs.com"
 
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -2903,20 +2903,40 @@ def parse_member_list(html, limit=50):
     return rows, has_next
 
 
-def fetch_leaderboard(client, cfg, rank_key=None, uid=None):
-    """拉排行榜首页；给了 rank_key + uid 时继续往后翻页找「我的排名」。
+def fetch_leaderboard(client, cfg, rank_key=None, uid=None, boards=None, search_rank=True):
+    """拉取排行榜，按需查询当前账号在指定榜单里的排名。
 
-    返回 {"boards": {...}, "rank_key": ..., "my_rank": {...}|None, "pages_checked": N}
-    rank 找不到时 my_rank 为 None，reason 里说明翻到第几页。
+    参数：
+        client: MineBBS 会话实例。
+        cfg: 完整配置；读取 community.members_path / rank_max_pages。
+        rank_key: 要查询的榜单键（如 brcb、brcd、most_messages）；为空时只
+            拉首页榜单数据，不查排名。
+        uid: 当前账号 UID；为空时不查排名。
+        boards: 已解析的榜单字典。传入时跳过首页请求，只用缓存榜单判断
+            前 5 名；UI 换榜时靠它避免重复请求。
+        search_rank: 为 True 且前 5 名没找到当前 UID 时，顺序翻成员列表页
+            继续找；为 False 时只检查前 5 名，找不到直接返回原因，供 UI
+            在用户按 m 时再触发完整查询。
+
+    返回：
+        dict：boards（榜单字典）、rank_key、my_rank（找到时为
+        {"rank","name","value","key","title"}，否则 None）、pages_checked
+        （翻过的成员列表页数）、reason（未找到时的说明）。
+    异常：
+        首页或成员列表遇到 WAF 抛 WafBlocked；首页 HTTP >= 400 抛
+        RuntimeError；成员列表页 HTTP >= 400 时停止翻页并返回已有结果。
     """
     cm = cfg.get("community") or {}
     path = str(cm.get("members_path") or "/members/")
-    status, html = client.get(path)
-    if is_waf(status, html):
-        raise WafBlocked()
-    if status >= 400:
-        raise RuntimeError("排行榜页返回 HTTP %s" % status)
-    boards = parse_leaderboard(html)
+    if boards is None:
+        status, html = client.get(path)
+        if is_waf(status, html):
+            raise WafBlocked()
+        if status >= 400:
+            raise RuntimeError("排行榜页返回 HTTP %s" % status)
+        boards = parse_leaderboard(html)
+    else:
+        boards = boards or {}
     res = {"boards": boards, "rank_key": rank_key, "my_rank": None, "pages_checked": 0, "reason": ""}
     if not rank_key or not uid:
         return res
@@ -2927,6 +2947,9 @@ def fetch_leaderboard(client, cfg, rank_key=None, uid=None):
                 res["my_rank"] = {"rank": it["rank"], "name": it["name"], "value": it.get("value", ""),
                                   "key": key, "title": b.get("title", key)}
                 return res
+    if not search_rank:
+        res["reason"] = "未进前 5（按 m 查我的排名）"
+        return res
     max_pages = max(1, int(cm.get("rank_max_pages", 6) or 6))
     offset = 0
     for page in range(1, max_pages + 1):
@@ -5384,6 +5407,84 @@ def _map_csi_key(params, final):
     return ""
 
 
+# 当前交互界面的终端 raw 模式状态：(fd, 进入 raw 前的 termios 属性)。
+# 交互循环全程保持 raw，避免刷新 / 网络请求期间用户按键被终端回显成 ^[[B。
+_RAW_STATE = None
+
+
+def _term_raw_enter():
+    """进入终端 raw 模式；已进入或不是 POSIX TTY 时返回 False。"""
+    global _RAW_STATE
+    if os.name == "nt" or not sys.stdin.isatty():
+        return False
+    if _RAW_STATE is not None:
+        return False
+    import termios
+    import tty
+    fd = sys.stdin.fileno()
+    old = termios.tcgetattr(fd)
+    tty.setraw(fd, when=termios.TCSADRAIN)
+    # 输入侧用 raw（关闭回显、逐键读取），输出侧保留原来的 oflag（OPOST/ONLCR），
+    # 这样整个交互期间 say() / draw_frame() 的 \n 仍会被终端转成 \r\n，
+    # 满宽行和普通输出都不会出现阶梯错位或多余折行。
+    new = termios.tcgetattr(fd)
+    new[1] = old[1]
+    termios.tcsetattr(fd, termios.TCSADRAIN, new)
+    _RAW_STATE = (fd, old)
+    return True
+
+
+def _term_raw_exit():
+    """恢复 raw 模式前的终端属性；当前未处于 raw 模式时什么都不做。"""
+    global _RAW_STATE
+    if _RAW_STATE is None:
+        return
+    fd, old = _RAW_STATE
+    _RAW_STATE = None
+    try:
+        import termios
+        termios.tcsetattr(fd, termios.TCSADRAIN, old)
+    except Exception:
+        pass
+
+
+class raw_terminal:
+    """交互循环的终端 raw 模式上下文。
+
+    进入时关闭行缓冲、回显与信号字符处理，退出时恢复原属性。嵌套进入时只有
+    最外层负责恢复，内层的 action_overview() 可以直接复用主循环的 raw 状态。
+    """
+
+    def __init__(self):
+        self._entered = False
+
+    def __enter__(self):
+        self._entered = _term_raw_enter()
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        if self._entered:
+            _term_raw_exit()
+        return False
+
+
+def read_line(prompt=""):
+    """交互界面里读一行输入，读取期间临时恢复行缓冲与回显。
+
+    调用 builtins.input，因此测试中 mock.patch("builtins.input") 仍然生效。
+    如果调用前处于 raw_terminal 中，读完后重新进入 raw；读取被 Ctrl+C 打断时
+    也会恢复 raw，异常继续向上抛给调用方。
+    """
+    resume = _RAW_STATE is not None
+    if resume:
+        _term_raw_exit()
+    try:
+        return input(prompt)
+    finally:
+        if resume:
+            _term_raw_enter()
+
+
 def read_key(timeout=None):
     """读一个键：up/down/left/right/home/end/pgup/pgdn/insert/delete/enter/esc/字符。
 
@@ -5392,9 +5493,10 @@ def read_key(timeout=None):
     - 应用模式 SS3 方向键：ESC O A/B/C/D/H/F（Termux / 部分终端会发）
     - Home/End/PageUp/PageDown 的常见 CSI 序列（ESC [ H/F/1~/4~/5~/6~）
     - UTF-8 输入字符（按完整多字节读取）
-    ESC 后等待 0.25 秒再判定为单独的 Esc，避免手机远程终端稍慢时把方向键
-    误判成 Esc；未知转义序列一次读完，不残留到下一次读取。
-    timeout 秒没按返回 None。
+    POSIX 下如果外层已经用 raw_terminal 进入原始终端模式，本次读取不改变终端
+    属性；单独调用时临时进入 raw，返回后恢复。ESC 后等待 0.45 秒再判定为单独
+    的 Esc，慢速手机终端分段发送方向键时也能拼回完整序列；未知转义序列一次读
+    完，不残留到下一次读取。timeout 秒没按返回 None。
     """
     if os.name == "nt":
         import msvcrt
@@ -5416,12 +5518,9 @@ def read_key(timeout=None):
                 return None
             time.sleep(0.02)
 
-    import termios
-    import tty
-
     fd = sys.stdin.fileno()
-    old = termios.tcgetattr(fd)
-    seq_wait = 0.25
+    seq_wait = 0.45
+    new_raw = _term_raw_enter()
 
     def _rd(seconds):
         """在 seconds 秒内读 1 个字节；超时返回 None，EOF 返回 b""。"""
@@ -5437,9 +5536,8 @@ def read_key(timeout=None):
             return b""
 
     try:
-        # 用 TCSADRAIN 而不是默认的 TCSAFLUSH：不丢弃用户在上一次 read_key 返回后、
-        # 下一次调用前已经按下的按键（连按方向键时非常重要）。
-        tty.setraw(fd, when=termios.TCSADRAIN)
+        # _term_raw_enter 使用 TCSADRAIN：不丢弃上一次 read_key 返回后、下一次
+        # 调用前已经按下的按键（连按方向键时保持顺序读取）。
         if timeout is not None:
             first = _rd(timeout)
             if first is None:
@@ -5500,7 +5598,8 @@ def read_key(timeout=None):
             return bytes(buf).decode("utf-8", "ignore").lower()
         return first.decode("utf-8", "ignore").lower()
     finally:
-        termios.tcsetattr(fd, termios.TCSADRAIN, old)
+        if new_raw:
+            _term_raw_exit()
 
 
 # ---------------------------------------------------------------------------
@@ -5524,7 +5623,7 @@ MENU = [
 def ask_yn(prompt, default=True):
     """命令行 y/n 询问：回车取 default，Ctrl+C 也返回 default。"""
     try:
-        ans = input(f"  {prompt} {'[Y/n]' if default else '[y/N]'} ").strip().lower()
+        ans = read_line(f"  {prompt} {'[Y/n]' if default else '[y/N]'} ").strip().lower()
     except Exception:
         return default
     if not ans:
@@ -5629,7 +5728,7 @@ def first_run_wizard(app):
     say("  " + dim("把 Cookie 整串贴进来，回车确认；贴完看不见或只看到空行也没关系，"))
     say("  " + dim("后面会显示解析出的字段。直接回车读剪贴板（Termux 需 termux-api）。"))
     try:
-        raw = input("  Cookie ❯ ").strip()
+        raw = read_line("  Cookie ❯ ").strip()
     except (Exception, KeyboardInterrupt):
         return False
     if not raw:
@@ -5683,7 +5782,7 @@ def first_run_wizard(app):
     bk = cfg.setdefault("bank", {})
     bk["auto_deposit"] = ask_yn("1) 钱包零钱自动存银行？", True)
     try:
-        ans = input("  2) 存银行时钱包留多少零钱？[0] ").strip()
+        ans = read_line("  2) 存银行时钱包留多少零钱？[0] ").strip()
         if ans:
             bk["deposit_reserve"] = max(0.0, float(ans))
     except Exception:
@@ -5691,7 +5790,7 @@ def first_run_wizard(app):
     cfg.setdefault("water_reply", {})["enabled"] = ask_yn("3) 去官方水楼回帖（每天≤1帖）？", True)
     cfg.setdefault("red_packet", {})["enabled"] = ask_yn("4) 自动巡检并领取帖子红包？", True)
     try:
-        ans = input("  5) 每日时段 07:30 11:30（回车默认）: ").strip()
+        ans = read_line("  5) 每日时段 07:30 11:30（回车默认）: ").strip()
         parts = ans.replace("-", " ").replace("~", " ").split()
         if len(parts) == 2:
             hs = normalize_hhmm(parts[0])
@@ -6464,12 +6563,19 @@ class App:
         """菜单 04：账户中心（6 个分页的完整动态看板）。
 
         分页：1 总览 / 2 账本 / 3 VIP / 4 社区 / 5 排行 / 6 商店。
-        键位：← → 或 1-6 切页；↑ ↓ 在排行页换榜；r 刷新当前页；
+        键位：← → 或 1-6 切页；↑ ↓ 选择条目并自动滚动（排行页换榜，VIP
+             多套餐页换套餐）；r 刷新当前页；m 在排行页查询我的排名；
              总览页 d 立刻存银行、w 从银行取款；
              账本页 c 导出 CSV；VIP 页 v 开关自动续费、n 立刻尝试续费；
              商店页 b 买商品（必须二次确认）；q / Esc / 回车返回主菜单。
         总览页按 ui.live_refresh_seconds 自动刷新，其他分页按需拉取并缓存。
+        整个交互期间保持终端 raw 模式，刷新或等待网络时按键不会被回显。
         """
+        with raw_terminal():
+            return self._action_overview()
+
+    def _action_overview(self):
+        """账户中心实现；终端 raw 模式由 action_overview() 进入并在退出时恢复。"""
         screen_clear()
         say()
         if self.err:
@@ -6492,37 +6598,53 @@ class App:
             "rank": None, "rank_key": rank_keys[0], "shop": None, "inventory": None,
             "cart": None, "last_fetch": 0.0, "comm": None, "vip_plan": "",
             "shop_page": 0, "shop_detail": None,
+            "scroll": {}, "cursor": {}, "sel_count": 0, "sel_lines": [],
+            "rank_boards": None, "rank_cache": {},
         }
 
         # ---- 各分页的数据加载（不发动画，safe_load 负责包 try / spin） ----
         def _load_overview():
-            """总览：首页 + 银行（自动结算闲钱）+ VIP + 资料 + 最近流水。"""
+            """总览：首页 + 银行（自动结算闲钱）+ VIP + 资料 + 最近流水。
+
+            主面板刚在 live_refresh_seconds 内拉过数据时，直接复用
+            self.snap / self.bank / self.vip / self.profile，只补一次流水请求；
+            进入账户中心或自动刷新间隔已到时才重新拉首页、银行、VIP 与资料。
+            在分页按 r 或主循环按 r 会清空 self.last_live 强制全量刷新。
+            """
             cli = self.client
-            html, snap = fetch_home(cli)
-            self.snap = snap
-            try:
-                st, bh = cli.get(bank_page_path(self.cfg))
-                if st == 200 and not is_waf(st, bh):
-                    nb = parse_bank(bh)
-                    if nb.get("deposit") is not None:
-                        self.bank = nb
-            except WafBlocked:
-                raise
-            except Exception:
-                pass
-            try:
-                self._auto_sweep_bank()
-            except WafBlocked:
-                raise
-            except Exception:
-                pass
-            try:
-                self._fetch_vip()
-            except WafBlocked:
-                raise
-            except Exception:
-                pass
-            self.profile = fetch_profile(cli, self.cfg)
+            live_sec = max(0, int(ui_cfg.get("live_refresh_seconds", 60) or 0))
+            age = time.time() - (self.last_live or 0)
+            reuse = (bool(self.last_live) and live_sec > 0 and age < live_sec
+                     and bool(self.snap)
+                     and isinstance(self.bank, dict)
+                     and self.bank.get("deposit") is not None
+                     and isinstance(self.profile, dict))
+            if not reuse:
+                html, snap = fetch_home(cli)
+                self.snap = snap
+                try:
+                    st, bh = cli.get(bank_page_path(self.cfg))
+                    if st == 200 and not is_waf(st, bh):
+                        nb = parse_bank(bh)
+                        if nb.get("deposit") is not None:
+                            self.bank = nb
+                except WafBlocked:
+                    raise
+                except Exception:
+                    pass
+                try:
+                    self._auto_sweep_bank()
+                except WafBlocked:
+                    raise
+                except Exception:
+                    pass
+                try:
+                    self._fetch_vip()
+                except WafBlocked:
+                    raise
+                except Exception:
+                    pass
+                self.profile = fetch_profile(cli, self.cfg)
             try:
                 meta["tx"] = get_transactions(cli, self.cfg)
             except WafBlocked:
@@ -6533,6 +6655,7 @@ class App:
                 cli.sync_cookies()
             except Exception:
                 pass
+            self.last_live = time.time()
 
         def _load_ledger():
             """账本：翻 ledger.max_pages 页流水并汇总。"""
@@ -6556,9 +6679,37 @@ class App:
             self.community = meta["comm"]
 
         def _load_rank():
-            """排行榜：所有榜前 5 + 当前榜单里我的排名。"""
-            meta["rank"] = fetch_leaderboard(
-                self.client, self.cfg, rank_key=meta["rank_key"], uid=cookie_uid(self.cfg))
+            """排行榜：首次只拉榜单首页（1 次请求），换榜用缓存，按 m 才翻页查我。
+
+            榜单列表缓存在 meta["rank_boards"]，↑↓ 换榜或再次进入排行页不再请求
+            榜单首页。若当前榜单前 5 里出现自己的 UID，直接把名次存入 rank_cache；
+            不在前 5 时提示「按 m 查我的排名」，避免每次切榜都顺序翻最多
+            community.rank_max_pages 页成员列表。
+            """
+            uid = cookie_uid(self.cfg)
+            key = meta["rank_key"]
+            res = fetch_leaderboard(
+                self.client, self.cfg, rank_key=key, uid=uid,
+                boards=meta.get("rank_boards"), search_rank=False)
+            meta["rank_boards"] = res.get("boards") or {}
+            res["rank_key"] = key
+            cache = meta.setdefault("rank_cache", {})
+            cached = cache.get(key) or {}
+            if cached.get("searched"):
+                # 已手动查过：无论找到名次还是确认没进前 N 页，都沿用结果。
+                res["my_rank"] = cached.get("my_rank")
+                res["pages_checked"] = cached.get("pages_checked", 0)
+                if res.get("my_rank"):
+                    res["reason"] = ""
+                else:
+                    res["reason"] = cached.get("reason") or (
+                        "翻了 %s 页没找到，可能未进前 N 名" % res.get("pages_checked", 0))
+            elif res.get("my_rank"):
+                cache[key] = {"searched": True, "my_rank": res["my_rank"],
+                              "pages_checked": 0, "reason": ""}
+            else:
+                res["reason"] = "未进前 5（按 m 查我的排名）"
+            meta["rank"] = res
 
         def _load_shop():
             """商店分页数据：在售商品 + 背包 + 付款台购物车。
@@ -6958,7 +7109,7 @@ class App:
             al = cm.get("alerts") or []
             if al:
                 lines = []
-                for a in al[:8]:
+                for a in al:
                     mark = "●" if a.get("unread") else "○"
                     txt = "%s %s%s" % (mark, a.get("title") or "提醒",
                                        (" · " + a["time"]) if a.get("time") else "")
@@ -6970,7 +7121,7 @@ class App:
             dms = cm.get("dms") or []
             if dms:
                 lines = []
-                for d in dms[:8]:
+                for d in dms:
                     txt = ("● " if d.get("unread") else "○ ") + (d.get("title") or "私信")
                     if d.get("time"):
                         txt += " · " + d["time"]
@@ -6982,7 +7133,7 @@ class App:
             rs = cm.get("resources") or []
             if rs:
                 secs.append(("我的资源（%d 个）" % len(rs),
-                             [fg(cut("• " + r["title"]), MINT) for r in rs[:10]]))
+                             [fg(cut("• " + r["title"]), MINT) for r in rs]))
             else:
                 err = (cm.get("errors") or {}).get("resources")
                 secs.append(("我的资源", [dim(cut("（没解析到资源%s）" % ("：" + err if err else "，可能页面结构变了")))]))
@@ -7001,7 +7152,7 @@ class App:
             boards = rk.get("boards") or {}
             board = boards.get(cur_key) or {}
             title = board.get("title") or cur_key
-            lines = [fg(cut("榜单 %d/%d · %s（↑↓ 换榜）" % (idx + 1, len(keys), title)), GOLD)]
+            lines = [fg(cut("榜单 %d/%d · %s（↑↓ 换榜 · m 查我）" % (idx + 1, len(keys), title)), GOLD)]
             top = board.get("top") or []
             if not top:
                 lines.append(dim("（这个榜没解析出成员）"))
@@ -7016,7 +7167,7 @@ class App:
             if my:
                 lines.append(fg(cut("我的排名：第 %d 名 · %s" % (my["rank"], my.get("value") or "")), GREEN))
             else:
-                lines.append(dim(cut("我的排名：" + (rk.get("reason") or "没翻到（可能未登录或未上榜）"))))
+                lines.append(dim(cut("我的排名：" + (rk.get("reason") or "按 m 查询"))))
             secs = [("排行榜", lines)]
             all_names = []
             for k in keys[:8]:
@@ -7156,31 +7307,37 @@ class App:
         def hint_for(tab):
             """按当前分页和终端列数选择完整或缩短版底部按键提示。"""
             vip_opts = (getattr(self, "vip", None) or {}).get("options") or []
-            vip_full = "←→/1-6 切页 · v 自动续费 · n 立即续费 · r 刷新 · q 返回"
-            vip_short = "←→ 切页 · v 自动续费 · n 续费 · q 返回"
+            vip_full = "←→/1-6 切页 · ↑↓ 滚动 · v 自动续费 · n 立即续费 · r 刷新 · q 返回"
+            vip_short = "←→ 切页 · ↑↓ 滚动 · v 自动续费 · n 续费 · q 返回"
             if len(vip_opts) > 1:
                 vip_full = "←→/1-6 切页 · ↑↓ 换套餐 · v 自动续费 · n 续费 · r 刷新 · q 返回"
                 vip_short = "←→ 切页 · ↑↓ 换套餐 · v 续费开关 · n 续费 · q 返回"
             full = {
-                "overview": "←→/1-6 切页 · d 存钱 · w 取款 · r 刷新 · q 返回",
-                "ledger": "←→/1-6 切页 · c 导出 CSV · r 重算 · q 返回",
+                "overview": "←→/1-6 切页 · ↑↓ 选择 · d 存钱 · w 取款 · r 刷新 · q 返回",
+                "ledger": "←→/1-6 切页 · ↑↓ 选择 · c 导出 CSV · r 重算 · q 返回",
                 "vip": vip_full,
-                "community": "←→/1-6 切页 · r 刷新 · q 返回",
-                "rank": "←→/1-6 切页 · ↑↓ 换榜 · r 刷新 · q 返回",
-                "shop": "←→/1-6 切页 · n/p 翻页 · v 详情 · b 买 · x 清车 · q 返回",
+                "community": "←→/1-6 切页 · ↑↓ 滚动 · r 刷新 · q 返回",
+                "rank": "←→/1-6 切页 · ↑↓ 换榜 · m 查我 · r 刷新 · q 返回",
+                "shop": "←→/1-6 切页 · ↑↓ 选择 · n/p 翻页 · v 详情 · b 买 · x 清车 · q 返回",
             }[tab]
             short = {
-                "overview": "←→ 切页 · d 存钱 · w 取款 · r 刷新 · q 返回",
-                "ledger": "←→ 切页 · c 导出 · r 刷新 · q 返回",
+                "overview": "←→ 切页 · ↑↓ 选择 · d 存钱 · w 取款 · r 刷新 · q 返回",
+                "ledger": "←→ 切页 · ↑↓ 选择 · c 导出 · r 刷新 · q 返回",
                 "vip": vip_short,
-                "community": "←→ 切页 · r 刷新 · q 返回",
-                "rank": "←→ 切页 · ↑↓ 换榜 · r 刷新 · q 返回",
-                "shop": "←→切页 · n/p翻页 · v详情 · b买 · q返回",
+                "community": "←→ 切页 · ↑↓ 滚动 · r 刷新 · q 返回",
+                "rank": "←→ 切页 · ↑↓ 换榜 · m 查我 · r 刷新 · q 返回",
+                "shop": "←→切页 · ↑↓选择 · n/p翻页 · v详情 · b买 · q返回",
             }[tab]
             return full if dw(full) <= cols - 2 else short
 
         def draw():
-            """拼出账户中心当前帧：标题、分页条、各分区盒子与底部按键提示。"""
+            """拼出账户中心当前帧，并按选中项自动滚动内容区。
+
+            固定区域：标题、分页条、提示 / 错误行、底部按键提示。
+            内容区：把当前分页各分区的盒子展开成完整行列表，不截断数据；
+            普通文字行作为可选行，↑↓ 移动 cursor 并由 scroll 保证选中行可见。
+            选中行用整行金底黑字高亮，宽度保持与普通行一致，避免小终端破框。
+            """
             tab = meta["tab"]
             out = ["", "  " + gradient("✦ 账户中心", GOLD, MINT) + dim("  v%s" % VERSION)]
             # 分页条：选中的用金底黑字，其余变暗
@@ -7202,22 +7359,75 @@ class App:
                 out.append("  " + fg(cut("读取失败：" + meta["err"], maxw), RED))
             out.append("")
             header_len = len(out)
-            footer = ["  " + dim(clip(hint_for(tab), max(8, cols - 2))), ""]
+            footer_lines = 2
             max_total = max(14, term_rows() - 1)
-            remaining = max_total - header_len - len(footer)
+            viewport = max(1, max_total - header_len - footer_lines)
             secs = SECTIONS[tab]()
+            inner = W - 2
+            inner_w = max(4, inner - 2)
+            body = []
+
+            def add_box(title, lines):
+                """把标题和内容行展开为带盒框的 body 项；分隔线不可选中。"""
+                head = "─ " + clip(title, max(4, inner - 4)) + " "
+                k = inner - dw(head)
+                top_border = "╭" + head + "─" * max(k, 0) + "╮"
+                bottom = "╰" + "─" * inner + "╯"
+                body.append({"text": "  " + fg(top_border, DIMC), "select": False})
+                for ln in lines:
+                    plain = clip(_ANSI_RE.sub("", str(ln)), inner_w)
+                    normal = ("  " + fg("│", DIMC) + " " + pad(clip_keep_ansi(ln, inner_w), inner_w)
+                              + " " + fg("│", DIMC))
+                    selected = ("  " + fg("│", DIMC) + " "
+                                + style(pad(plain, inner_w), FG_SEL, BG_SEL, b=True)
+                                + " " + fg("│", DIMC))
+                    body.append({"text": normal, "sel_text": selected,
+                                 "select": bool(plain.strip())})
+                body.append({"text": "  " + fg(bottom, DIMC), "select": False})
+                body.append({"text": "", "select": False})
+
             for title, lines in secs:
-                if remaining < 4:
-                    break
-                room = remaining - 3  # 盒子上/下边框 + 空行
-                shown = lines
-                if len(lines) > room:
-                    keep = max(1, room - 1)
-                    shown = lines[:keep] + [dim("… 还有 %d 行（放大终端或减少数据）" % (len(lines) - keep))]
-                out.append(hbox(title, shown, W))
-                out.append("")
-                remaining -= len(shown) + 3
-            out.extend(footer)
+                add_box(title, lines)
+
+            sel_lines = [i for i, item in enumerate(body) if item["select"]]
+            cursors = meta.setdefault("cursor", {})
+            scrolls = meta.setdefault("scroll", {})
+            cur_line = -1
+            if sel_lines:
+                try:
+                    ci = int(cursors.get(tab, 0))
+                except (TypeError, ValueError):
+                    ci = 0
+                ci = max(0, min(ci, len(sel_lines) - 1))
+                cursors[tab] = ci
+                cur_line = sel_lines[ci]
+            meta["sel_lines"] = sel_lines
+            meta["sel_count"] = len(sel_lines)
+
+            try:
+                top = int(scrolls.get(tab, 0))
+            except (TypeError, ValueError):
+                top = 0
+            if cur_line >= 0:
+                if cur_line < top:
+                    top = cur_line
+                elif cur_line >= top + viewport:
+                    top = cur_line - viewport + 1
+            max_top = max(0, len(body) - viewport)
+            top = max(0, min(top, max_top))
+            scrolls[tab] = top
+
+            hint = hint_for(tab)
+            if len(body) > viewport and dw(hint) > 24:
+                pos = "第 %d-%d/%d 行 · " % (top + 1, min(top + viewport, len(body)), len(body))
+                if dw(pos + hint) > cols - 2:
+                    pos = "%d-%d/%d · " % (top + 1, min(top + viewport, len(body)), len(body))
+                if dw(pos + hint) <= cols - 2:
+                    hint = pos + hint
+            out.extend(item["sel_text"] if (item["select"] and i == cur_line) else item["text"]
+                       for i, item in enumerate(body[top:top + viewport], start=top))
+            out.append("  " + dim(clip(hint, max(8, cols - 2))))
+            out.append("")
             draw_frame(out)
 
         # ---- 交互循环 ----
@@ -7248,7 +7458,7 @@ class App:
         def ask(prompt):
             """在整帧界面里临时读一行输入（Ctrl+C 返回空串）；提示太长就按屏宽截断。"""
             try:
-                return input("  " + clip(prompt, max(8, term_cols() - 6))).strip()
+                return read_line("  " + clip(prompt, max(8, term_cols() - 6))).strip()
             except (Exception, KeyboardInterrupt):
                 return ""
 
@@ -7304,11 +7514,62 @@ class App:
                     return
                 continue
             if key == "r":
+                # 排行榜刷新重新拉榜单首页并清掉手动查排名缓存；总览强制全量刷新。
+                if cur == "rank":
+                    meta["rank_boards"] = None
+                    meta["rank_cache"] = {}
+                if cur == "overview":
+                    self.last_live = 0
                 if not refresh_current(False):
                     exit_if_auth()
                     return
                 continue
             # ---- 各分页的专属按键 ----
+            vip_opts_now = (getattr(self, "vip", None) or {}).get("options") or []
+            if (key in ("up", "down") and cur != "rank"
+                    and not (cur == "vip" and len(vip_opts_now) > 1)):
+                sel = meta.get("sel_lines") or []
+                if sel:
+                    cursors = meta.setdefault("cursor", {})
+                    try:
+                        ci = int(cursors.get(cur, 0))
+                    except (TypeError, ValueError):
+                        ci = 0
+                    ci = max(0, min(len(sel) - 1, ci))
+                    ci2 = max(0, min(len(sel) - 1, ci + (1 if key == "down" else -1)))
+                    cursors[cur] = ci2
+                continue
+            if cur == "rank" and key == "m":
+                uid = cookie_uid(self.cfg)
+                if not uid:
+                    meta["note"] = "没有读到当前账号 UID，查不了我的排名"
+                    continue
+                try:
+                    res = spin("翻成员列表查我的排名 …", lambda: fetch_leaderboard(
+                        self.client, self.cfg, rank_key=meta["rank_key"], uid=uid,
+                        boards=meta.get("rank_boards"), search_rank=True))
+                except WafBlocked:
+                    self.err = "waf"
+                    exit_if_auth()
+                    return
+                except Exception as e:  # noqa
+                    meta["note"] = "查排名失败：" + str(e)[:50]
+                    continue
+                meta["rank_boards"] = res.get("boards") or meta.get("rank_boards") or {}
+                key_now = meta["rank_key"]
+                meta.setdefault("rank_cache", {})[key_now] = {
+                    "searched": True, "my_rank": res.get("my_rank"),
+                    "pages_checked": res.get("pages_checked", 0),
+                    "reason": res.get("reason") or "",
+                }
+                res["rank_key"] = key_now
+                meta["rank"] = res
+                my = res.get("my_rank")
+                if my:
+                    meta["note"] = "我的排名：第 %d 名 · %s" % (my["rank"], my.get("value") or "")
+                else:
+                    meta["note"] = res.get("reason") or "没找到我的排名"
+                continue
             if cur == "overview" and key == "d":
                 try:
                     bk = spin("把闲钱存进银行 …", lambda: do_deposit(self.client, self.cfg, force=True))
@@ -7475,10 +7736,17 @@ class App:
                 refresh_current(False)
                 continue
             if cur == "rank" and key in ("up", "down"):
+                # 换榜只读缓存的榜单字典，不发网络请求；首次未缓存时 _load_rank 拉一次。
                 idx = rank_keys.index(meta["rank_key"]) if meta["rank_key"] in rank_keys else 0
                 idx = (idx + (1 if key == "down" else -1)) % len(rank_keys)
                 meta["rank_key"] = rank_keys[idx]
-                refresh_current(False)
+                if meta.get("rank_boards"):
+                    _load_rank()
+                else:
+                    refresh_current(False)
+                board_title = (((meta.get("rank") or {}).get("boards") or {})
+                               .get(meta["rank_key"]) or {}).get("title") or meta["rank_key"]
+                meta["note"] = "已切到：%s" % board_title
                 continue
             if cur == "shop" and key in ("n", "p"):
                 # 翻页：商品列表每页 10 个；翻页时关闭详情，回到商品列表。
@@ -7671,7 +7939,7 @@ class App:
             say()
             say("  " + dim("输入编号，回车返回"))
             try:
-                c = input("  ❯ ").strip()
+                c = read_line("  ❯ ").strip()
             except (Exception, KeyboardInterrupt):
                 return
             if c == "1":
@@ -7759,7 +8027,7 @@ class App:
             say()
             say("  " + dim("输入编号，回车返回"))
             try:
-                c = input("  ❯ ").strip()
+                c = read_line("  ❯ ").strip()
             except (Exception, KeyboardInterrupt):
                 return
             if c == "1":
@@ -7802,15 +8070,15 @@ class App:
                 say("  " + dim("休息 30 分钟，之后自动再上线。"))
                 say()
                 try:
-                    t = input("  每天几点上线（HH:MM，如 08:00）：").strip()
+                    t = read_line("  每天几点上线（HH:MM，如 08:00）：").strip()
                     if not re.match(r"^([01]?\d|2[0-3]):[0-5]\d$", t):
                         step_fail("时间格式不对", "要 HH:MM，例如 08:00")
                         self._pause()
                         continue
                     hh, mm = t.split(":")
                     t = f"{int(hh):02d}:{int(mm):02d}"
-                    om = int(float(input("  每次上线挂多久（分钟）：").strip() or "120"))
-                    fm = int(float(input("  休息多久再上线（分钟，0 = 每天只一次）：").strip() or "30"))
+                    om = int(float(read_line("  每次上线挂多久（分钟）：").strip() or "120"))
+                    fm = int(float(read_line("  休息多久再上线（分钟，0 = 每天只一次）：").strip() or "30"))
                 except KeyboardInterrupt:
                     continue
                 except ValueError:
@@ -7852,7 +8120,7 @@ class App:
         say("  贴完整串 Cookie，回车确认；贴完看着是空的也没事，")
         say("  下一步会显示解析到哪些字段。空着回车 = 从剪贴板读取，Ctrl+C 取消：")
         try:
-            raw = input("  ❯ ").strip()
+            raw = read_line("  ❯ ").strip()
         except (Exception, KeyboardInterrupt):
             return
         if not raw:
@@ -7971,7 +8239,7 @@ class App:
             say()
             say("  输入要改的编号（回车返回）")
             try:
-                choice = input("  ❯ ").strip()
+                choice = read_line("  ❯ ").strip()
             except (Exception, KeyboardInterrupt):
                 return
             if choice == "1":
@@ -7979,7 +8247,7 @@ class App:
                 save_config(c)
             elif choice == "2":
                 try:
-                    v = float(input("  留多少零钱（0 = 全存）：").strip() or "0")
+                    v = float(read_line("  留多少零钱（0 = 全存）：").strip() or "0")
                     bk["deposit_reserve"] = max(0.0, v)
                     save_config(c)
                 except ValueError:
@@ -7991,7 +8259,7 @@ class App:
                 rp["enabled"] = not rp.get("enabled", True)
                 save_config(c)
             elif choice == "5":
-                s = input("  例如 07:30 11:30 ：").strip().replace("-", " ").replace("~", " ")
+                s = read_line("  例如 07:30 11:30 ：").strip().replace("-", " ").replace("~", " ")
                 parts = s.split()
                 if len(parts) == 2:
                     ws, we = normalize_hhmm(parts[0]), normalize_hhmm(parts[1])
@@ -8006,20 +8274,20 @@ class App:
                     self._pause()
             elif choice == "6":
                 try:
-                    v = int(float(input("  随机延时上限（秒，0~3600）：").strip() or "0"))
+                    v = int(float(read_line("  随机延时上限（秒，0~3600）：").strip() or "0"))
                     c["random_delay_max"] = max(0, min(3600, v))
                     save_config(c)
                 except ValueError:
                     pass
             elif choice == "7":
                 try:
-                    v = float(input("  两次水楼回帖至少隔几小时：").strip() or "4")
+                    v = float(read_line("  两次水楼回帖至少隔几小时：").strip() or "4")
                     wr["min_gap_hours"] = max(0.0, v)
                     save_config(c)
                 except ValueError:
                     pass
             elif choice == "8":
-                s = input("  巡检间隔（分钟，如 45 110）：").strip().replace("-", " ").replace("~", " ")
+                s = read_line("  巡检间隔（分钟，如 45 110）：").strip().replace("-", " ").replace("~", " ")
                 parts = s.split()
                 if len(parts) == 2 and all(p.isdigit() for p in parts) and int(parts[0]) <= int(parts[1]):
                     dm["scan_min_minutes"], dm["scan_max_minutes"] = int(parts[0]), int(parts[1])
@@ -8029,13 +8297,13 @@ class App:
                     self._pause()
             elif choice == "9":
                 try:
-                    v = int(float(input("  每轮最多检查几个帖子（1~60）：").strip() or "16"))
+                    v = int(float(read_line("  每轮最多检查几个帖子（1~60）：").strip() or "16"))
                     rp["max_threads_per_scan"] = max(1, min(60, v))
                     save_config(c)
                 except ValueError:
                     pass
             elif choice == "10":
-                s = input("  静默时段，如 00:30 07:00：").strip().replace("-", " ").replace("~", " ")
+                s = read_line("  静默时段，如 00:30 07:00：").strip().replace("-", " ").replace("~", " ")
                 parts = s.split()
                 if len(parts) == 2:
                     qs, qe = normalize_hhmm(parts[0]), normalize_hhmm(parts[1])
@@ -8050,7 +8318,7 @@ class App:
                 save_config(c)
             elif choice == "12":
                 try:
-                    v = int(float(input("  单轮巡检最多多少秒（5~600，0 = 不限）：").strip() or "60"))
+                    v = int(float(read_line("  单轮巡检最多多少秒（5~600，0 = 不限）：").strip() or "60"))
                     rp["scan_timeout_seconds"] = 0 if v <= 0 else max(5, min(600, v))
                     save_config(c)
                 except ValueError:
@@ -8122,14 +8390,14 @@ class App:
                 save_config(c)
             elif choice == "17":
                 try:
-                    v = int(float(input("  统计账本时最多翻几页（1~30）：").strip() or "3"))
+                    v = int(float(read_line("  统计账本时最多翻几页（1~30）：").strip() or "3"))
                     lk["max_pages"] = max(1, min(30, v))
                     save_config(c)
                 except ValueError:
                     pass
             elif choice == "18":
                 try:
-                    v = int(float(input("  查我的排名最多翻几页（1~30）：").strip() or "6"))
+                    v = int(float(read_line("  查我的排名最多翻几页（1~30）：").strip() or "6"))
                     cm["rank_max_pages"] = max(1, min(30, v))
                     save_config(c)
                 except ValueError:
@@ -8143,22 +8411,29 @@ class App:
         say()
         say("  " + dim("按回车返回 …"))
         try:
-            input()
+            read_line()
         except (Exception, KeyboardInterrupt):
             pass
 
     # ---- 主循环 ----------------------------------------------------------
     def loop(self):
-        """主循环：绘制主菜单、等待按键并分发菜单动作。
+        """主循环入口：进入终端 raw 模式后运行主界面，退出时恢复终端属性。"""
+        with raw_terminal():
+            return self._loop_impl()
 
-    行为：
-        - 每次循环先调用 draw() 画一帧；
-        - 有 Cookie 时按 ui.live_refresh_seconds 计算静默刷新时刻，
-          到期后 refresh_quietly() 再重画，不按 refresh_seconds 空转重画；
-        - q / esc 退出；↑↓ 或 k / j 移动菜单；1-9 直达对应菜单项并执行；
-          r 重新 bootstrap 拉取最新数据；
-        - 每个动作返回后重新读取轮询与刷新间隔。
-    """
+    def _loop_impl(self):
+        """主循环实现：绘制主菜单、等待按键并分发菜单动作。
+
+        行为：
+            - 每次循环先调用 draw() 画一帧；
+            - 有 Cookie 时按 ui.live_refresh_seconds 计算静默刷新时刻，
+              到期后 refresh_quietly() 再重画，不按 refresh_seconds 空转重画；
+            - q / esc 退出；↑↓ 或 k / j 移动菜单；1-9 直达对应菜单项并执行；
+              r 重新 bootstrap 拉取最新数据；
+            - 每个动作返回后重新读取轮询与刷新间隔。
+        整个循环期间终端保持 raw，需要读整行的提示通过 read_line() 临时恢复
+        回显与行缓冲。
+        """
         self.bootstrap()
         if self.err == "no_cookie":
             if first_run_wizard(self):

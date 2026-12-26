@@ -99,7 +99,7 @@ app.community = None
 app._vip_auto_done = False
 app.last_live = 0.0
 
-STATS = {"home": 0, "deposit": 0, "buy": [], "export": 0, "saved": 0}
+STATS = {"home": 0, "deposit": 0, "buy": [], "export": 0, "saved": 0, "rank": 0}
 VIP_HTML = ('<div class="block">已购买升级资格'
             '<label class="formRow-label">兑换月度会员</label>'
             '<dfn class="formRow-hint">续费 1,000 金粒 / 月</dfn>'
@@ -120,8 +120,24 @@ ma.fetch_profile = lambda cli, cfg: copy.deepcopy(PROFILE)
 ma.get_transactions = lambda cli, cfg: copy.deepcopy(TX5[:3])
 ma.fetch_transactions = lambda cli, cfg, **kw: copy.deepcopy(TX5)
 ma.fetch_community = lambda cli, cfg: copy.deepcopy(COMMUNITY)
-ma.fetch_leaderboard = lambda cli, cfg, rank_key=None, uid=None: dict(
-    copy.deepcopy(RANK), rank_key=(rank_key or "brcb"))
+def _fetch_leaderboard(cli, cfg, rank_key=None, uid=None, boards=None, search_rank=True):
+    # 统计真正需要联网的调用：拉榜单首页（boards=None）或翻页查排名（search_rank=True）；
+    # 换榜时传 boards 且 search_rank=False 只是读缓存。
+    if boards is None or search_rank:
+        STATS["rank"] += 1
+    key = rank_key or "brcb"
+    res = copy.deepcopy(RANK)
+    res["rank_key"] = key
+    if key != "brcb":
+        res["my_rank"] = None
+        if search_rank:
+            res["pages_checked"] = 2
+            res["reason"] = "翻了 2 页没找到，可能未进前 20 名"
+        else:
+            res["reason"] = "未进前 5（按 m 查我的排名）"
+    return res
+
+ma.fetch_leaderboard = _fetch_leaderboard
 ma.daemon_status = lambda: {"running": False, "pid": 0, "next_scan": None, "next_daily": None}
 ma.load_history = lambda n=1: []
 ma.load_state = lambda: {}

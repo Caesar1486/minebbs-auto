@@ -2,6 +2,20 @@
 
 格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [2.6.3] - 2026-12-26
+
+### 修复
+
+- `install.sh` 下载顺序改为优先 jsDelivr 精确版本节点（fastly → testingcf → gcore → cdn），全部失败再回退 GitHub Release 与 raw；GitHub 单次请求最长 8 秒。移动网络访问 GitHub 超时时不再让进度条长时间停在 0B。
+- 修复 `install.sh` 记录已成功镜像节点时，循环变量与进度条宽度变量同名导致后续文件请求地址变成数字的问题。
+- `install.ps1` 同步改为优先 jsDelivr 镜像，再回退 GitHub。
+- 版本号升到 2.6.3，安装脚本内置回退版本与文档示例同步更新；v2.6.2 的跨平台剪贴板、Windows 计划任务自启与元数据滞后处理全部保留。
+
+### 测试
+
+- 本地 pty 实跑安装脚本约 9 秒完成：依次显示 `正在连接…`、百分比进度条与 `已下载完`，GitHub 请求 0 次，下载到 v2.6.3。
+- 单元测试 139 项连续 10 轮通过（累计 1390 项，失败 0）；`requests` 与 `urllib` 双后端各 139 项通过。
+
 ## [2.6.2] - 2026-12-26
 
 ### 新增

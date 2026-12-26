@@ -1,0 +1,54 @@
+# 更新记录
+
+格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
+
+## [2.1.1] - 2026-12-26
+
+### 文档
+- README 新增「Cookie 是什么，从哪来」一节；`docs/使用说明.md` 第 4 节重写为从零讲清 Cookie 的完整步骤（是什么、需要哪些字段、电脑与手机怎么取、注意事项）。
+- 统一全仓库文档语气：去掉口语化与自证式表述，节奏参数与默认配置逐项核对。
+- 新增 `CONTRIBUTING.md`、`.editorconfig`、`.gitattributes`、`requirements.txt` 和 GitHub Issue 模板。
+
+### 界面
+- 首次启动向导和 `[07] 更新 Cookie` 页的说明盒子各加一句 Cookie 的通俗解释。
+
+### 构建与测试
+- CI 测试矩阵改为 Python 3.10 / 3.12（Ubuntu、macOS）；Python 3.8 在 `ubuntu-latest` 上取不到预编译包，已从矩阵移除。
+- 修复 `test_next_daily_reads_configured_center` 低概率越界：边界断言由 3σ 放宽到 6σ。
+- 测试夹具里的 `_xfToken` 换成占位值。
+
+## [2.1.0] - 2026-12-26
+
+### 新增
+- 在线时长挂机：默认一直在线（每 3–6 分钟一次心跳，轮流访问 `/`、`/whats-new/`、`/forums/water/`），也支持 `schedule` 模式按「几点上线、挂多久、休息多久、是否循环」上下线；守护进程接入，面板新增 `[06] 在线挂机`，命令行新增 `online [--beat]`。
+- 配置全部写入 `config.json`：新增 `bank` `http` `human` `ui` `logging` `install` `online` 等分组，守护节奏、心跳间隔、日志阈值、镜像地址、语料池、路径均可修改；旧版顶层的 `auto_deposit` / `deposit_reserve` 在读取时自动迁移到 `bank`。
+- `config` 子命令（打印带批注的当前配置，`--json` 输出脱敏 JSON）、`config.schema.json`（JSON Schema，带每项说明）与 `docs/配置说明.md`。
+- 补齐全部函数与类的中文 docstring。
+
+### 修复
+- `daemon.daily_center` / `daemon.daily_sigma_ratio` 设为 `0` 时被当成默认值。
+- `quiet_start` 与 `quiet_end` 相同被误判为全天静默；静默段支持跨午夜。
+
+### 测试
+- 单元测试由 19 项增加到 42 项：配置覆盖度、旧键迁移、示例与 schema 一致性、在线挂机计划与心跳调度等。
+
+## [2.0.0] - 2026-12-26
+
+### 新增
+- 红包巡检：多关键词搜索、水区版块页轮转、最新回复列表三路发现，`openBonus` 表单领取，钱包差额判定。
+- 官方水楼回帖：每日上限与最小间隔，随机语料。
+- 后台守护进程：随机时段每日任务、随机巡检、夜间静默、日志轮转、WAF / 登录失效退避重试。
+- 首次启动向导与偏好设置面板。
+- 依赖自动安装与环境自检 `doctor`。
+- 24 位色界面、渐变标题、动画与 44 列窄终端适配（盒子宽度自适应、按显示宽度截断）。
+- 单元测试与 pty 界面测试。
+
+## [1.0.0] - 2026-12-26
+
+### 新增
+- 每日签到、自动存银行、交互面板、`run` / `status` / `cookie` 命令。
+
+[2.1.1]: https://github.com/Caesar1486/minebbs-auto/compare/v2.1.0...v2.1.1
+[2.1.0]: https://github.com/Caesar1486/minebbs-auto/releases/tag/v2.1.0
+[2.0.0]: https://github.com/Caesar1486/minebbs-auto/releases/tag/v2.0.0
+[1.0.0]: https://github.com/Caesar1486/minebbs-auto/releases/tag/v1.0.0

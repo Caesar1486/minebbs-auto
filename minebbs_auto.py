@@ -10,7 +10,7 @@ MineBBS 金粒管家 · minebbs_auto.py
     2. 红包巡检            搜出还有红包的帖子，点「开」领走
     3. 官方水楼回帖        版规允许的那个水楼，一天最多一帖
     4. 自动存银行          钱包零钱取整存进去，吃 0.05% 日息
-    5. 在线挂机            定时带 Cookie 访问页面，一直刷在线时长
+    5. 在线挂机            定时带 Cookie 访问页面，累计在线时长
     6. 守护进程            每天随机时段自己跑，白天不定时巡逻红包
 
 用法：
@@ -52,7 +52,7 @@ import time
 import unicodedata
 from datetime import datetime, timedelta
 
-VERSION = "2.1.0"
+VERSION = "2.1.1"
 BASE = "https://www.minebbs.com"
 
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -311,7 +311,7 @@ DEFAULT_CONFIG = {
         "daily_max": 1,                # 每天最多回几帖
         "min_gap_hours": 4,            # 两次回帖的最小间隔（小时）
         "used_keep": 20,               # 记住最近用过多少条语料，避免连着重复
-        "messages": WATER_REPLIES,     # 回帖语料池，随便换
+        "messages": WATER_REPLIES,     # 回帖语料池，可自行替换
     },
 
     # ── 在线时长挂机 ──────────────────────────────────────────────────
@@ -393,7 +393,7 @@ DEFAULT_CONFIG = {
 }
 
 # 每个配置项的说明（`config` 子命令用来打印批注版）。
-# 键是点号路径，跟 DEFAULT_CONFIG 一一对应；改了默认值记得顺手改这里。
+# 键是点号路径，跟 DEFAULT_CONFIG 一一对应；改了默认值要同步改这里。
 CONFIG_NOTES = {
     "cookies": "登录 Cookie 字典（浏览器的登录凭证，见使用说明第 4 节）；向导 / cookie 子命令自动写入，不要提交到仓库",
     "user_agent": "请求头里的 User-Agent，默认是安卓 Chrome",
@@ -425,7 +425,7 @@ CONFIG_NOTES = {
     "water_reply.daily_max": "每天最多回几帖",
     "water_reply.min_gap_hours": "两次回帖的最小间隔（小时）",
     "water_reply.used_keep": "记住最近用过多少条语料，避免连着重复",
-    "water_reply.messages": "回帖语料池，一条一句，随便换成自己的话",
+    "water_reply.messages": "回帖语料池，一条一句，可以换成自己的话",
     "online.enabled": "在线时长挂机总开关（开 / 关）",
     "online.mode": "always = 一直挂着不下线；schedule = 按计划上下线",
     "online.start_time": "schedule 模式：每天第一次上线时刻（HH:MM）",
@@ -1111,10 +1111,10 @@ def get_transactions(client, cfg=None, limit=None):
 # ---------------------------------------------------------------------------
 
 def human_pause(lo=0.8, hi=2.6):
-    """两次操作之间随便歇一会儿。
+    """两次操作之间随机停顿。
 
     实际时长 = [lo, hi] 里的随机数 × human.pause_scale；
-    非彩色终端（重定向 / 测试）下缩到 0.3~0.5 倍，免得干等。
+    非彩色终端（重定向 / 测试）下缩到 0.3~0.5 倍，减少等待。
     """
     scale = float(_rt("pause_scale", 1.0) or 1.0)
     lo, hi = lo * scale, hi * scale
@@ -1231,7 +1231,7 @@ def discover_red_threads(client, cfg, state=None):
 
     三路来源分别由 red_packet.sources.{whats_new,search,forum_pages} 控制；
     任何一路被 WAF 拦都直接上抛，其他异常只跳过该路。
-    搜索关键词和版块游标存在 state 里，每轮往后挪，把全站慢慢翻个遍。
+    搜索关键词和版块游标存在 state 里，每轮往后挪，逐步翻遍全站。
     """
     rp = cfg.get("red_packet", {})
     kws = list(rp.get("keywords") or ["红包"])
@@ -1438,7 +1438,7 @@ def do_water_reply(client, cfg, state, force=False):
     msg = random.choice(cand)
     fields["message"] = msg
 
-    # 像人一样：先读一会儿，再慢慢打字
+    # 先停留片刻再输入文字，节奏接近真人
     human_pause(1.5, 3.5)
     time.sleep(typing_time(msg))
     st, html = client.post(action, fields, headers={
@@ -1593,7 +1593,7 @@ def do_online_beat(client, cfg, state, now=None):
     """发一次在线心跳：访问 online.paths 里轮到的那个页面，让论坛把这次访问算作在线。
 
     返回 dict：{ok, path, status, at, next_beat, beats, error?}
-      ok=False 只表示「没成功但不算致命」（如 HTTP 非 200），已顺手把
+      ok=False 只表示「没成功但不算致命」（如 HTTP 非 200），已将
       state['online_next'] 推到 retry_minutes 之后，避免空转。
       被雷池 WAF 拦 / 登录态失效则照常抛 WafBlocked / NotLoggedIn，
       由调用方决定退避并重试。
@@ -1685,7 +1685,7 @@ def run_daily(cfg, state, emit=None, want_scan=True, want_water=True):
         else:
             emit("银行：钱包没余额可存")
 
-    # 在线时长挂机：顺手发一次心跳（失败不影响今天的其他战果）
+    # 在线时长挂机：发一次心跳（失败不影响当天其他结果）
     if (cfg.get("online") or {}).get("enabled", True) and online_window(cfg)["online"]:
         human_pause(0.5, 1.5)
         try:

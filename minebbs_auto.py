@@ -54,7 +54,7 @@ import urllib.parse
 import urllib.request
 from datetime import datetime, timedelta
 
-VERSION = "2.3.0"
+VERSION = "2.3.1"
 BASE = "https://www.minebbs.com"
 
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -3548,7 +3548,11 @@ def main():
 
     if args.cmd is None:
         if not sys.stdin.isatty() or not sys.stdout.isatty():
-            say("交互面板要在终端里跑。无人值守请用：python3 minebbs_auto.py run")
+            say("交互面板要在真正的终端里跑（Termux / 电脑终端）。")
+            say("当前没有交互终端（如 Pydroid 3、管道、计划任务），可以改用一次性命令：")
+            say("  python3 minebbs_auto.py doctor   环境自检")
+            say("  python3 minebbs_auto.py run      跑一轮每日流程")
+            say("  python3 minebbs_auto.py status   账户概览")
             return 1
         try:
             App().loop()

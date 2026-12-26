@@ -46,11 +46,25 @@ New to Cookies? A Cookie is the login pass your browser keeps after you sign in 
 - [更新记录](CHANGELOG.md)：各版本改动
 - [参与开发](CONTRIBUTING.md)：本地运行、测试与提交约定
 
+## 运行环境（放哪跑）
+
+| 环境 | 能做什么 | 从哪获取 |
+|---|---|---|
+| **Android · Termux**（手机推荐） | 全部功能：交互面板、签到、红包、水楼、在线挂机、后台守护、Termux:Boot 开机自启 | F-Droid 装 [Termux](https://f-droid.org/packages/com.termux/)（应用商店版本太旧）；开机自启再装 [Termux:Boot](https://f-droid.org/packages/com.termux.boot/) |
+| **Linux / macOS**（含 WSL） | 全部功能 | 系统自带终端；缺 Python 时安装脚本调包管理器装 |
+| **Windows 10+** | 全部功能，守护用 `pythonw.exe` 脱离窗口 | 系统自带 PowerShell / CMD；缺 Python 时安装脚本用 winget 或 choco 装，或到 [python.org](https://www.python.org/downloads/windows/) 下载 |
+| **FreeBSD / OpenBSD** | 全部功能（命令行与守护） | 系统自带 sh；安装脚本用 `pkg` / `pkg_add` 装 Python |
+| **Android · Pydroid 3**（Python 编译器 App） | **只支持一次性命令**：`doctor`、`run`、`scan`、`water`、`online --beat`、`status`；**不能跑交互面板、后台守护、在线挂机** | 在 Google Play 搜 Pydroid 3；程序文件用下面「手动下载」里的直链 |
+
+原因：交互面板要真正的终端（termios / msvcrt 读键和 ANSI 画面），Pydroid 3 的图形控制台不是 TTY，会提示「交互面板要在真正的终端里跑」；后台守护要脱离终端常驻，Pydroid 3 是普通 App，切后台会被系统冻结或杀掉。临时看账户、手动跑一轮用 Pydroid 3 可以；每天签到、24 小时在线请用 Termux。
+
 ## 安装
 
-一条命令完成下载、装依赖、配置向导和启动守护进程。
+### 一条命令（推荐）
 
-**Linux / macOS / Android Termux**：
+一条命令完成下载、环境自检、配置向导和启动守护进程。
+
+**Linux / macOS / Android Termux / FreeBSD / OpenBSD**：
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Caesar1486/minebbs-auto/main/install.sh | sh
@@ -60,6 +74,12 @@ curl -fsSL https://raw.githubusercontent.com/Caesar1486/minebbs-auto/main/instal
 
 ```powershell
 irm https://raw.githubusercontent.com/Caesar1486/minebbs-auto/main/install.ps1 | iex
+```
+
+**Windows**（CMD）：
+
+```bat
+powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://raw.githubusercontent.com/Caesar1486/minebbs-auto/main/install.ps1 | iex"
 ```
 
 脚本依次做这些事：
@@ -72,30 +92,30 @@ irm https://raw.githubusercontent.com/Caesar1486/minebbs-auto/main/install.ps1 |
 
 要改安装目录：`curl -fsSL .../install.sh | sh -s -- --dir ~/apps/minebbs-auto`。`--no-run` 只安装不启动，`--no-daemon` 进向导但不自动开守护。Windows 上用环境变量 `MINEBBS_DIR`、`MINEBBS_NO_RUN=1`、`MINEBBS_NO_DAEMON=1`。升级时重跑同一条命令即可，`config.json`、`state.json` 和日志都会保留。
 
-也可以手动安装：
+### 手动下载
 
-1. 获取代码。
+| 内容 | 地址 |
+|---|---|
+| 主程序 `minebbs_auto.py`（单文件就能跑） | https://github.com/Caesar1486/minebbs-auto/releases/latest/download/minebbs_auto.py |
+| 配置示例 `config.example.json` | https://github.com/Caesar1486/minebbs-auto/releases/latest/download/config.example.json |
+| 编辑器校验 `config.schema.json` | https://github.com/Caesar1486/minebbs-auto/releases/latest/download/config.schema.json |
+| 安装脚本 `install.sh` / `install.ps1` | 同一路径，把文件名换掉即可 |
+| 源码包（zip / tar.gz） | [Releases](https://github.com/Caesar1486/minebbs-auto/releases) 页底部 |
+| git 克隆 | `git clone https://github.com/Caesar1486/minebbs-auto.git` |
 
-   ```bash
-   git clone https://github.com/Caesar1486/minebbs-auto.git
-   cd minebbs-auto
-   ```
+下载后放到同一个目录，确认 Python 3.6+ 后运行：
 
-   或者到 [Releases](https://github.com/Caesar1486/minebbs-auto/releases) 下载最新源码包解压。
+```bash
+python3 minebbs_auto.py
+```
 
-2. 确认 Python 3.6+，直接启动（不需要装任何包）：
-
-   ```bash
-   python3 minebbs_auto.py
-   ```
-
-3. 第一次启动进入向导，按提示贴上 Cookie（是什么、怎么拿见下一节），回答几个开关问题即可。
-
-也可以先手动复制一份示例配置再按向导修改：
+第一次启动进入向导，按提示贴上 Cookie（是什么、怎么拿见下一节），回答几个开关问题即可。也可以先手动复制一份示例配置再按向导修改：
 
 ```bash
 cp config.example.json config.json
 ```
+
+**Pydroid 3（Android 的 Python 编译器）**：在手机浏览器打开上面 `minebbs_auto.py` 的直链下载，用 Pydroid 3 打开运行。它只能跑一次性命令（`doctor`、`run`、`status` 等，在它的终端里带参数运行；直接点 Run 会走不带参数的默认入口并提示改用一次性命令），**交互面板、后台守护、在线挂机在 Pydroid 3 里用不了**。Cookie 可以把别处配好的 `config.json` 放到同目录，或在它的终端里跑 `python minebbs_auto.py cookie "整串 Cookie"`。
 
 ## Cookie 是什么，从哪来
 
@@ -111,7 +131,6 @@ Cookie 是浏览器帮你存的一小段文字。在 minebbs.com 输入账号密
 |---|---|
 | Python | 3.6 及以上 |
 | 依赖 | 无（装了 `requests` 会自动使用，没装走标准库 `urllib`） |
-| 系统 | Linux / macOS / Windows / Android Termux / FreeBSD / OpenBSD（WSL 按 Linux 处理） |
 | 终端 | 建议宽 40 列以上；支持 24 位色的终端显示效果最好 |
 | 账号 | 已绑定手机号并完成论坛登录的 MineBBS 账号 |
 

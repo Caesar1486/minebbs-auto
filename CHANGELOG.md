@@ -2,6 +2,16 @@
 
 格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [2.3.1] - 2026-12-26
+
+### 文档
+- README 新增「运行环境（放哪跑）」：一览 Termux / Linux / macOS / Windows / FreeBSD / OpenBSD 支持全部功能，Android 的 Pydroid 3 只支持一次性命令，不能跑交互面板、后台守护和在线挂机，并写明原因。
+- README 与 `docs/使用说明.md` 补齐下载方式：Windows CMD 一行命令、Release 资产直链（主程序 / 配置示例 / schema / 安装脚本）、Termux 与 Termux:Boot 的 F-Droid 链接、Pydroid 3 的下载与用法。
+- `docs/方案与规范.md` 兼容性一节补充部分支持的环境。
+
+### 改进
+- 没有交互终端（Pydroid 3、管道、计划任务）且不带子命令启动时，提示改为列出可用的一次性命令（`doctor` / `run` / `status`），并说明面板要在 Termux 或电脑终端里跑。
+
 ## [2.3.0] - 2026-12-26
 
 ### 新增
@@ -71,6 +81,7 @@
 ### 新增
 - 每日签到、自动存银行、交互面板、`run` / `status` / `cookie` 命令。
 
+[2.3.1]: https://github.com/Caesar1486/minebbs-auto/compare/v2.3.0...v2.3.1
 [2.3.0]: https://github.com/Caesar1486/minebbs-auto/compare/v2.2.0...v2.3.0
 [2.2.0]: https://github.com/Caesar1486/minebbs-auto/compare/v2.1.1...v2.2.0
 [2.1.1]: https://github.com/Caesar1486/minebbs-auto/compare/v2.1.0...v2.1.1

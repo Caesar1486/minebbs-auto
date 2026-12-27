@@ -3,7 +3,7 @@
 """v2.6.14 单元测试：真实成员列表解析、数值格式化与排行滚动。
 
 覆盖：
-1. 版本号、安装回退标签、文档与更新日志同步到 2.6.17；
+1. 版本号、安装回退标签、文档与更新日志同步到 2.6.18；
 2. format_rank_value 对长小数、整数、时间与带单位文本的格式化；
 3. parse_member_list 兼容真实 /members/?key= 页面的 block-body 结构与嵌套 li；
 4. fetch_rank_rows 为成员补名次并原样传回数值，WAF 响应抛 WafBlocked；
@@ -62,14 +62,14 @@ class FakeClient:
 
 class V2614Tests(unittest.TestCase):
     def test_version_and_docs_synced(self):
-        self.assertEqual(ma.VERSION, "2.6.17")
-        self.assertIn('MIRROR_TAG_FALLBACK="v2.6.17"', _read("install.sh"))
-        self.assertIn('$MirrorTagFallback = "v2.6.17"', _read("install.ps1"))
-        self.assertIn("@v2.6.17/install.sh", _read("README.md"))
-        self.assertIn("@v2.6.17/install.ps1", _read("docs/使用说明.md"))
-        self.assertIn("## [2.6.17]", _read("CHANGELOG.md"))
-        self.assertIn("# MineBBS 金粒管家 · 方案与规范（v2.6.17）", _read("docs/方案与规范.md"))
-        self.assertIn("v2.6.17", _read("docs/测试报告.md"))
+        self.assertEqual(ma.VERSION, "2.6.18")
+        self.assertIn('MIRROR_TAG_FALLBACK="v2.6.18"', _read("install.sh"))
+        self.assertIn('$MirrorTagFallback = "v2.6.18"', _read("install.ps1"))
+        self.assertIn("@v2.6.18/install.sh", _read("README.md"))
+        self.assertIn("@v2.6.18/install.ps1", _read("docs/使用说明.md"))
+        self.assertIn("## [2.6.18]", _read("CHANGELOG.md"))
+        self.assertIn("# MineBBS 金粒管家 · 方案与规范（v2.6.18）", _read("docs/方案与规范.md"))
+        self.assertIn("v2.6.18", _read("docs/测试报告.md"))
 
     def test_format_rank_value(self):
         self.assertEqual(ma.format_rank_value("1186826.64439290"), "1,186,826.64")

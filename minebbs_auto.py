@@ -87,7 +87,7 @@ import urllib.parse
 import urllib.request
 from datetime import datetime, timedelta
 
-VERSION = "2.6.17"
+VERSION = "2.6.18"
 BASE = "https://www.minebbs.com"
 
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -420,14 +420,17 @@ DEFAULT_CONFIG = {
                            "送钱", "发钱", "白送", "送钻石", "发钻石"],  # 版块 / 最新回复列表的标题过滤词
         "search_title_only": True,     # 站内搜索只匹配标题，减少正文噪声并抓全标题带红包字眼的旧帖
         "forum": "water",              # 水区版块 slug（版块链接里的 /forums/<slug>/）
-        "sources": {                   # 三路发现开关，嫌慢可以只留一路
+        "sources": {                   # 发现来源开关，可单独关闭
             "whats_new": True,         # 全站「最新回复」列表
             "search": True,            # 站内关键词搜索
-            "forum_pages": True,       # 水区版块历史页轮转
+            "forum_pages": True,       # 水区与补充版块历史页轮转
         },
         "whats_new_pages": 2,          # 每轮翻最新回复的页数
         "forum_pages_per_scan": 3,     # 每轮翻水区列表的页数
         "forum_total_pages": 125,      # 水区列表游标回绕的总页数（覆盖水区全部历史页）
+        "extra_forums": ["/forums/questions/", "/employ/", "/servers/"],  # 额外观检版块路径（你问我答 / 服主直聘 / 服务器宣传），不按标题过滤
+        "extra_forums_pages_per_scan": 1,  # 普通巡检每轮在额外版块翻的总页数，按列表顺序轮转
+        "extra_forums_total_pages": 140,   # 额外版块游标回绕的页数上限，全量巡检也按此上限逐页翻
         "max_threads_per_scan": 16,    # 每轮最多进入检查的帖子数
         "scan_timeout_seconds": 60,    # 单轮巡检最长秒数，到点收工（0 = 不限）
         "recheck_hours": 6,            # 同一帖多久之后才重新检查（小时）
@@ -598,10 +601,13 @@ CONFIG_NOTES = {
     "red_packet.forum": "轮转的水区版块 slug（链接里的 /forums/<slug>/）",
     "red_packet.sources.whats_new": "从全站「最新回复」列表找红包帖",
     "red_packet.sources.search": "用站内关键词搜索找红包帖",
-    "red_packet.sources.forum_pages": "翻水区版块历史页找旧红包帖",
+    "red_packet.sources.forum_pages": "翻水区与额外版块历史页找旧红包帖",
     "red_packet.whats_new_pages": "每轮翻最新回复的页数",
     "red_packet.forum_pages_per_scan": "每轮翻水区列表的页数（在总页数范围内轮转）",
     "red_packet.forum_total_pages": "水区列表游标回绕的总页数（默认 125 覆盖水区全部历史页）",
+    "red_packet.extra_forums": "额外巡检的版块路径列表；这些版块不按标题过滤，求助帖也会进入候选",
+    "red_packet.extra_forums_pages_per_scan": "普通巡检每轮在额外版块翻的总页数，按列表顺序轮转",
+    "red_packet.extra_forums_total_pages": "额外版块游标回绕的页数上限，全量巡检按此上限逐页翻到空页",
     "red_packet.max_threads_per_scan": "每轮最多进入检查几个帖子",
     "red_packet.scan_timeout_seconds": "单轮巡检最长多少秒，到点自动收工并提示本轮没找到红包（0 = 不限）",
     "red_packet.recheck_hours": "同一帖多久之后才重新检查（小时）",
@@ -4842,12 +4848,18 @@ def search_threads(client, keyword, max_pages=20, deadline=None, title_only=Fals
     return out
 
 
-def forum_threads(client, forum="water", page_from=1, page_to=2, keywords=None):
-    """翻取指定水区版块列表，返回标题包含任一关键词的主题 [(url, title)]。"""
+def section_threads(client, section, page_from=1, page_to=2, keywords=None):
+    """翻取指定版块路径的主题列表，返回 [(url, title)]。
+
+    section 形如 /forums/questions/、/employ/、/servers/；page_from 与
+    page_to 是 1 起始的页码，超出末页时该页返回空列表。keywords 为 None
+    时保留整页主题，传入关键词列表时只保留标题包含任一关键词的主题。
+    """
+    base = "/" + str(section).strip("/") + "/"
     out = []
     seen = set()
     for p in range(int(page_from), int(page_to) + 1):
-        path = f"/forums/{forum}/" if p == 1 else f"/forums/{forum}/page-{p}/"
+        path = base if p == 1 else f"{base}page-{p}/"
         st, html = client.get(path)
         if is_waf(st, html):
             raise WafBlocked()
@@ -4858,6 +4870,12 @@ def forum_threads(client, forum="water", page_from=1, page_to=2, keywords=None):
                 seen.add(u)
                 out.append((u, title))
     return out
+
+
+def forum_threads(client, forum="water", page_from=1, page_to=2, keywords=None):
+    """翻取 /forums/<forum>/ 版块列表，可按标题关键词过滤主题。"""
+    return section_threads(client, "/forums/%s/" % str(forum).strip("/"),
+                           page_from, page_to, keywords)
 
 
 def whats_new_threads(client, keywords, pages=2):
@@ -4879,15 +4897,16 @@ def whats_new_threads(client, keywords, pages=2):
 
 
 def discover_red_threads(client, cfg, state=None, deadline=None, full=False, on_progress=None):
-    """全站撒网：最新回复 + 关键词搜索 + 水区历史页轮转，返回 {url: title}。
+    """汇总红包候选：最新回复、关键词搜索、水区历史页和额外版块，返回 {url: title}。
 
-    三路来源分别由 red_packet.sources.{whats_new,search,forum_pages} 控制；
-    任何一路被 WAF 拦都直接上抛，其他异常只跳过该路。
-    full=False 时搜索每轮轮换一个关键词（翻完该关键词的全部搜索页），水区按
-    forum_cursor 翻 forum_pages_per_scan 页；full=True 时遍历全部关键词的全部
-    搜索页，并翻 1..forum_total_pages 的水区历史页，不移动游标。
-    deadline 是 time.time() 的时间戳，到点就停止往后翻，返回已经拿到的候选。
-    on_progress 为可选进度回调，接收一行阶段说明（关键词序号、水区页数），
+    来源由 red_packet.sources.{whats_new,search,forum_pages} 控制；任何一路被
+    WAF 拦都直接上抛，其他异常只跳过该路。full=False 时搜索每轮轮换一个关键词
+    （翻完该关键词的全部搜索页），水区按 forum_cursor 翻 forum_pages_per_scan 页，
+    额外版块按 extra_forum_index 和 extra_forum_cursors 轮转翻页；full=True 时
+    遍历全部关键词的搜索页、水区 1..forum_total_pages 和每个额外版块
+    1..extra_forums_total_pages（遇到空页停止），不移动游标。额外版块不按标题
+    过滤，标题不含红包字眼的求助帖也会进入候选。deadline 是 time.time() 的时间戳，
+    到点停止往后翻并返回已有候选。on_progress 为可选进度回调，接收一行阶段说明，
     回调异常不影响发现流程。
     """
     rp = cfg.get("red_packet", {})
@@ -4974,6 +4993,59 @@ def discover_red_threads(client, cfg, state=None, deadline=None, full=False, on_
         if not full:
             st_s["forum_cursor"] = ((cur - 1 + moved) % total) + 1
 
+    # 4) 额外版块：不按标题过滤，标题里没写红包的求助帖同样进入候选
+    extra = [str(x).strip() for x in (rp.get("extra_forums") or []) if str(x).strip()]
+    if src.get("forum_pages", True) and extra and not late():
+        total = max(1, int(rp.get("extra_forums_total_pages", 140) or 140))
+        per = max(1, int(rp.get("extra_forums_pages_per_scan", 1) or 1))
+        if full:
+            for sec_idx, sec in enumerate(extra, 1):
+                if late():
+                    break
+                base = "/" + sec.strip("/") + "/"
+                for pg in range(1, total + 1):
+                    if late():
+                        break
+                    try:
+                        got = section_threads(client, base, pg, pg, None)
+                    except WafBlocked:
+                        raise
+                    except Exception:
+                        got = []
+                    if not got:
+                        break
+                    for u, t in got:
+                        cands.setdefault(u, t)
+                    if pg % 20 == 0 or pg == total:
+                        progress("补充版块 %d/%d 第 %d 页 · 候选 %d" % (sec_idx, len(extra), pg, len(cands)))
+                progress("补充版块 %d/%d：%s 已翻完 · 候选 %d" % (sec_idx, len(extra), base, len(cands)))
+        else:
+            cursors = st_s.setdefault("extra_forum_cursors", {})
+            idx = int(st_s.get("extra_forum_index", 0) or 0) % len(extra)
+            for _ in range(per):
+                if late():
+                    break
+                base = "/" + extra[idx].strip("/") + "/"
+                cur = int(cursors.get(base, 1) or 1)
+                if cur < 1 or cur > total:
+                    cur = 1
+                try:
+                    got = section_threads(client, base, cur, cur, None)
+                except WafBlocked:
+                    raise
+                except Exception:
+                    got = []
+                if got:
+                    for u, t in got:
+                        cands.setdefault(u, t)
+                    cursors[base] = (cur % total) + 1
+                    progress("补充版块 %s 第 %d 页 · 候选 %d" % (base, cur, len(cands)))
+                else:
+                    cursors[base] = 1
+                    progress("补充版块 %s 第 %d 页为空 · 候选 %d" % (base, cur, len(cands)))
+                idx = (idx + 1) % len(extra)
+                st_s["extra_forum_index"] = idx
+
     return cands
 
 
@@ -5035,12 +5107,12 @@ def _thread_title(html):
 def scan_red_packets(client, cfg, state, limit=None, on_msg=None, full=False, on_progress=None):
     """巡检一轮红包。返回 {scanned, claimed:[{url,title,amount}], earned, skipped, elapsed, timed_out, queued}
 
-    流程：discover_red_threads 撒网 → 新候选与 state["red_queue"] 合并 →
+    流程：discover_red_threads 汇总候选 → 新候选与 state["red_queue"] 合并 →
     逐个打开找 openBonus 表单 → 每个表单提交一次并对比钱包前后差额。
     limit 不传时取 red_packet.max_threads_per_scan；单轮总时长受
     red_packet.scan_timeout_seconds 限制（默认 60 秒，0 = 不限），到点就把
     timed_out 置 True 收工，没轮到的候选留在 red_queue 里下次继续。
-    full=True 时做全量巡检：遍历全部关键词搜索页和水区历史页，不限帖数、不限
+    full=True 时做全量巡检：遍历全部关键词搜索页、水区与补充版块历史页，不限帖数、不限
     时间，只处理未检查过的候选（跳过 state["red_checked"] 里已有的主题）。
     on_progress 为可选进度回调，接收发现候选与检查候选的阶段说明。
     """
@@ -10679,7 +10751,7 @@ def cmd_run(args):
 def cmd_scan(args):
     """`scan [--all]`：只执行一轮红包巡检并保存状态，巡检后按配置自动存银行。
 
-    --all 做全量巡检：全部关键词搜索页 + 水区历史页，跳过看过的主题，不限帖数
+    --all 做全量巡检：全部关键词搜索页 + 水区与补充版块历史页，跳过看过的主题，不限帖数
     与时间；普通模式按配置轮换搜索关键词并受单轮上限约束。
     输出翻帖数、领取数与金额；WAF 返回 2，登录失效返回 3。
     """
@@ -11304,7 +11376,7 @@ def main():
     p_run.set_defaults(func=cmd_run)
 
     p_scan = sub.add_parser("scan", help="只巡检红包（--all 全量搜索所有关键词页与历史页）")
-    p_scan.add_argument("--all", action="store_true", help="全量巡检：遍历全部关键词搜索页和水区历史页，只处理未检查过的主题，不限帖数与时间")
+    p_scan.add_argument("--all", action="store_true", help="全量巡检：遍历全部关键词搜索页、水区与补充版块历史页，只处理未检查过的主题，不限帖数与时间")
     p_scan.set_defaults(func=cmd_scan)
 
     p_dep = sub.add_parser("deposit", help="立刻把钱包闲钱存进银行（按留零钱设置）")

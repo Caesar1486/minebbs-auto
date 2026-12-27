@@ -78,6 +78,13 @@
     "whats_new_pages": 2,
     "forum_pages_per_scan": 3,
     "forum_total_pages": 125,
+    "extra_forums": [
+      "/forums/questions/",
+      "/employ/",
+      "/servers/"
+    ],
+    "extra_forums_pages_per_scan": 1,
+    "extra_forums_total_pages": 140,
     "max_threads_per_scan": 16,
     "scan_timeout_seconds": 60,
     "recheck_hours": 6,

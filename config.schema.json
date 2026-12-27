@@ -226,6 +226,33 @@
           "description": "水区列表游标回绕的总页数",
           "default": 125
         },
+        "extra_forums": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^/.*/$"
+          },
+          "default": [
+            "/forums/questions/",
+            "/employ/",
+            "/servers/"
+          ],
+          "description": "额外巡检的版块路径列表（如 /forums/questions/、/employ/、/servers/）；这些版块不按标题过滤，求助帖也会进入候选"
+        },
+        "extra_forums_pages_per_scan": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 50,
+          "description": "普通巡检每轮在额外版块翻的总页数，按列表顺序轮转",
+          "default": 1
+        },
+        "extra_forums_total_pages": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 500,
+          "description": "额外版块游标回绕的页数上限，全量巡检按此上限逐页翻到空页",
+          "default": 140
+        },
         "max_threads_per_scan": {
           "type": "integer",
           "minimum": 1,

@@ -3,7 +3,7 @@
 """v2.6.16 单元测试：红包搜索扩围、仅标题检索、全量末页补查与零点前兜底签到。
 
 覆盖：
-1. 版本号、安装回退标签、文档与更新日志同步到 2.6.17；
+1. 版本号、安装回退标签、文档与更新日志同步到 2.6.18；
 2. 红包默认关键词 / 标题词 / 水区总页数 / search_title_only 与示例、Schema 一致；
 3. migrate_config 只升级仍保持旧默认值的红包配置，保留自定义设置；
 4. search_threads(title_only=True) 提交 c[title_only]=1，默认不附带；
@@ -68,14 +68,14 @@ class FakeClient:
 
 class V2616Tests(unittest.TestCase):
     def test_version_and_docs_synced(self):
-        self.assertEqual(ma.VERSION, "2.6.17")
-        self.assertIn('MIRROR_TAG_FALLBACK="v2.6.17"', _read("install.sh"))
-        self.assertIn('$MirrorTagFallback = "v2.6.17"', _read("install.ps1"))
-        self.assertIn("@v2.6.17/install.sh", _read("README.md"))
-        self.assertIn("@v2.6.17/install.ps1", _read("docs/使用说明.md"))
-        self.assertIn("## [2.6.17]", _read("CHANGELOG.md"))
-        self.assertIn("# MineBBS 金粒管家 · 方案与规范（v2.6.17）", _read("docs/方案与规范.md"))
-        self.assertIn("v2.6.17", _read("docs/测试报告.md"))
+        self.assertEqual(ma.VERSION, "2.6.18")
+        self.assertIn('MIRROR_TAG_FALLBACK="v2.6.18"', _read("install.sh"))
+        self.assertIn('$MirrorTagFallback = "v2.6.18"', _read("install.ps1"))
+        self.assertIn("@v2.6.18/install.sh", _read("README.md"))
+        self.assertIn("@v2.6.18/install.ps1", _read("docs/使用说明.md"))
+        self.assertIn("## [2.6.18]", _read("CHANGELOG.md"))
+        self.assertIn("# MineBBS 金粒管家 · 方案与规范（v2.6.18）", _read("docs/方案与规范.md"))
+        self.assertIn("v2.6.18", _read("docs/测试报告.md"))
         self.assertIn("red_packet.search_title_only", _read("docs/配置说明.md"))
 
     def test_red_packet_defaults_and_schema(self):

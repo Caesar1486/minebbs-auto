@@ -2,6 +2,24 @@
 
 格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [2.6.18] - 2026-12-27
+
+### 新增
+
+- 红包巡检增加补充版块来源：`red_packet.extra_forums` 默认 `/forums/questions/`（你问我答）、`/employ/`（服主直聘）、`/servers/`（服务器宣传），版块内不按标题过滤，标题里没写红包的求助帖也会进入候选。
+- 新增 `red_packet.extra_forums_pages_per_scan`（默认 1）与 `red_packet.extra_forums_total_pages`（默认 140）：普通巡检每轮翻 1 页并按版块轮转，全量巡检逐页翻到空页；状态记录 `extra_forum_index` 与 `extra_forum_cursors`。
+- 新增 `section_threads()` 统一翻取 `/forums/<slug>/`、`/employ/`、`/servers/` 等版块路径，`forum_threads()` 改为调用它；发现进度回调增加补充版块说明。
+
+### 变更
+
+- 配置项从 115 项增至 118 项，`config.example.json`、`config.schema.json`、`docs/配置说明.md` 同步；README、`docs/使用说明.md`、`docs/方案与规范.md`、`docs/测试报告.md`、`CONTRIBUTING.md` 与本文件同步；代码批注与帮助文案同步补充版块行为。
+- 本地 `config.json` 由 `load_config()` / `save_config()` 补齐新增默认项，保留原有 Cookie 与自定义关键词。
+
+### 测试
+
+- 新增 `tests/test_v2618.py`（6 项）：版本与文档同步、补充版块默认值与示例 / Schema 一致、旧配置加载补齐默认值、`section_threads` 路径与标题过滤、全量发现补充版块不按标题过滤且遇空页停止、普通模式按版块轮转与空页回到第 1 页、关闭 `forum_pages` 后不请求补充版块。
+- 全量单测 278 项（`requests` 与 `MINEBBS_HTTP=urllib` 双后端，16 个测试文件）、11 套离线 PTY UI 测试、静态检查见测试报告第 33 节。
+
 ## [2.6.17] - 2026-12-27
 
 ### 新增

@@ -3,7 +3,7 @@
 """v2.6.12 单元测试：终端 raw 管理、输入恢复与排行榜缓存。
 
 覆盖：
-1. 当前版本号为 2.6.17；
+1. 当前版本号为 2.6.18；
 2. raw_terminal 嵌套进入只在最外层恢复，异常时也退出 raw；
 3. read_line 读取前临时退出 raw、完成后恢复，异常时也恢复；
 4. fetch_leaderboard 传入 boards 且 search_rank=False 时不发请求；
@@ -51,7 +51,7 @@ class FakeClient:
 
 class V2612Tests(unittest.TestCase):
     def test_version(self):
-        self.assertEqual(ma.VERSION, "2.6.17")
+        self.assertEqual(ma.VERSION, "2.6.18")
 
     def test_raw_terminal_nested_and_exception(self):
         state = {"on": False, "exits": 0}

@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""v2.6.17 单元测试：红包关键词再扩围、领取统计与扫描实时进度。
+"""v2.6.18 单元测试：红包关键词再扩围、领取统计与扫描实时进度。
 
 覆盖：
-1. 版本号、安装回退标签、文档与更新日志同步到 2.6.17；
+1. 版本号、安装回退标签、文档与更新日志同步到 2.6.18；
 2. 红包默认关键词 24 个 / 标题词 21 个与示例、Schema 一致，旧 4/2 与 9/6 默认值都能迁移，自定义保留；
 3. load_state 把 red_claimed 旧记录里的 time 补成 ts；
 4. red_claim_summary 统计今日与近 7 天红包，兼容 ts 与旧 time 字段；
@@ -50,15 +50,15 @@ class FakeClient:
 
 class V2617Tests(unittest.TestCase):
     def test_version_and_docs_synced(self):
-        self.assertEqual(ma.VERSION, "2.6.17")
-        self.assertIn('MIRROR_TAG_FALLBACK="v2.6.17"', _read("install.sh"))
-        self.assertIn('$MirrorTagFallback = "v2.6.17"', _read("install.ps1"))
-        self.assertIn("@v2.6.17/install.sh", _read("README.md"))
-        self.assertIn("@v2.6.17/install.ps1", _read("docs/使用说明.md"))
-        self.assertIn("## [2.6.17]", _read("CHANGELOG.md"))
-        self.assertIn("# MineBBS 金粒管家 · 方案与规范（v2.6.17）", _read("docs/方案与规范.md"))
-        self.assertIn("v2.6.17", _read("docs/测试报告.md"))
-        self.assertIn("115 项行为参数", _read("README.md"))
+        self.assertEqual(ma.VERSION, "2.6.18")
+        self.assertIn('MIRROR_TAG_FALLBACK="v2.6.18"', _read("install.sh"))
+        self.assertIn('$MirrorTagFallback = "v2.6.18"', _read("install.ps1"))
+        self.assertIn("@v2.6.18/install.sh", _read("README.md"))
+        self.assertIn("@v2.6.18/install.ps1", _read("docs/使用说明.md"))
+        self.assertIn("## [2.6.18]", _read("CHANGELOG.md"))
+        self.assertIn("# MineBBS 金粒管家 · 方案与规范（v2.6.18）", _read("docs/方案与规范.md"))
+        self.assertIn("v2.6.18", _read("docs/测试报告.md"))
+        self.assertIn("118 项行为参数", _read("README.md"))
         self.assertIn("24 词", _read("docs/配置说明.md"))
 
     def test_red_packet_defaults_and_migration(self):

@@ -15,6 +15,7 @@ import json
 import os
 import re
 import sys
+import time
 
 try:
     import pyte
@@ -38,8 +39,10 @@ HOME = {"username": "忧渊(老婆控)", "signed": True, "signed_count": 349,
 BANK = {"deposit": 4967.0, "rate": 0.05, "last_interest": "2026/12/26， 11:44"}
 PROFILE = {"online": "2 日 6 时 34 分", "joined": "2024/09/23",
            "messages": "65", "resources": "12", "likes": "7"}
-VIP = {"active": True, "name": "兑换月度会员", "expires_ts": 1798459380,
-       "expires_text": "2026/12/28 20:03", "days_left": 2, "expired": False,
+_vip_future = int(time.time()) + 2 * 86400
+VIP = {"active": True, "name": "兑换月度会员", "expires_ts": _vip_future,
+       "expires_text": time.strftime("%Y/%m/%d %H:%M", time.localtime(_vip_future)),
+       "days_left": 2, "expired": False,
        "cost": 1000, "upgrade_id": 1, "purchase_url": None, "renewable": False}
 BANK_HTML = ('<dl><label>当前存款</label></dt><dd>4,967.00 金粒</dd>'
              '<label>每日利息</label><dd>0.05%</dd></dl>')
@@ -103,7 +106,7 @@ STATS = {"home": 0, "deposit": 0, "buy": [], "export": 0, "saved": 0, "rank": 0}
 VIP_HTML = ('<div class="block">已购买升级资格'
             '<label class="formRow-label">兑换月度会员</label>'
             '<dfn class="formRow-hint">续费 1,000 金粒 / 月</dfn>'
-            '过期：<time data-timestamp="%d">2026/12/28 20:03</time></div>') % int(VIP["expires_ts"])
+            '过期：<time data-timestamp="%d">%s</time></div>') % (int(VIP["expires_ts"]), VIP["expires_text"])
 ROUTES = {"/tool-shop/": (200, SHOP), "/tool-shop/inventory/": (200, ""),
           "/account/upgrades": (200, VIP_HTML)}
 app.client = type("FC", (), {
@@ -206,7 +209,7 @@ def main():
     # 1) 逐页展示的关键内容
     tabs = [
         ("1", ["账户", "动态", "最近金粒流水", "忧渊(老婆控)", "银行", "4,967.00",
-               "VIP", "2天", "12/28 20:03", "提醒 1", "私信 0"]),
+               "VIP", "2天", time.strftime("%m/%d %H:%M", time.localtime(int(time.time()) + 2 * 86400)).lstrip("0").replace("/0", "/"), "提醒 1", "私信 0"]),
         ("2", ["汇总", "按事件汇总", "资源销售", "流水明细", "VeinMiner", "净增"]),
         ("3", ["VIP 会员", "有效中", "兑换月度会员", "套餐价", "自动续费", "说明"]),
         ("4", ["提醒（最近", "有人回复了你的主题", "私信（最近", "测试私信会话",

@@ -87,6 +87,82 @@ import urllib.parse
 import urllib.request
 from datetime import datetime, timedelta
 
+
+# ---------------------------------------------------------------------------
+# 端口层：只声明跨层契约，不依赖任何具体实现
+# ---------------------------------------------------------------------------
+
+class HttpTransport(object):
+    """HTTP 传输端口：屏蔽 requests 与 urllib 后端差异，供服务层按会话调用。"""
+
+    def get(self, path, **kwargs):
+        """发送 GET 并返回 (status_code, text) 二元组。"""
+        raise NotImplementedError
+
+    def post(self, path, data=None, headers=None, **kwargs):
+        """发送 POST 并返回 (status_code, text) 二元组。"""
+        raise NotImplementedError
+
+
+class StateRepository(object):
+    """本地状态存储端口：负责配置、运行状态、历史与守护文件的读写。"""
+
+    def load_state(self):
+        """读取运行状态字典，文件缺失或损坏时返回默认状态。"""
+        raise NotImplementedError
+
+    def save_state(self, state):
+        """把运行状态原子写回状态文件。"""
+        raise NotImplementedError
+
+
+class TerminalPresenter(object):
+    """终端呈现端口：统一输出成功、失败与加载态回执，不承载业务规则。"""
+
+    def step_ok(self, text, detail=""):
+        """输出成功回执。"""
+        raise NotImplementedError
+
+    def step_fail(self, text, detail=""):
+        """输出失败回执。"""
+        raise NotImplementedError
+
+_ANSI_RE = re.compile(r"\033\[[0-9;?]*[ -/]*[@-~]")
+
+
+_OSC_RE = re.compile(r"\033\][^\007]*(?:\007|\033\\)")
+
+
+_CTRL_RE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
+
+
+def clean_text(text):
+    """清掉抓取内容里的终端控制字符（ANSI 转义、\r、
+、制表符等）。
+
+    帖子标题、用户名、事件名都是别人能控制的文本。不清理的话，一个带
+    「\x1b[2J」的标题就能清屏或伪装界面；所有从网页解析出来、准备显示的
+    字符串都应先过这里（纯色输出函数也会在 clip/dw 里再兜一层）。
+    """
+    s = _OSC_RE.sub("", str(text))
+    s = _ANSI_RE.sub("", s)
+    s = _CTRL_RE.sub("", s)
+    return s.replace("\r", " ").replace("\n", " ").replace("\t", " ")
+
+
+class WafBlocked(Exception):
+    """被雷池 WAF 的 JS 安全验证拦了（cookie 里的 sl_* 失效 / 没有）。"""
+
+
+class NotLoggedIn(Exception):
+    """登录态缺失或已失效：页面 data-logged-in="false" 或跳转到登录 / 两步验证页。"""
+
+
+def _num(s):
+    """把带千分位逗号的金额文本（如「1,234.50」）转成 float，空串会抛 ValueError。"""
+    return float(str(s).replace(",", "").strip())
+
+
 VERSION = "2.6.18"
 BASE = "https://www.minebbs.com"
 
@@ -102,10 +178,6 @@ DEFAULT_UA = (
     "Mozilla/5.0 (Linux; Android 13; WDY-AN00) AppleWebKit/537.36 "
     "(KHTML, like Gecko) Chrome/146.0.0.0 Mobile Safari/537.36"
 )
-
-# ---------------------------------------------------------------------------
-# 颜色 / 宽度 / 盒子
-# ---------------------------------------------------------------------------
 
 def _enable_windows_ansi():
     """Windows 10 控制台默认不认 ANSI 颜色，打开 VT 处理；其他系统什么都不做。"""
@@ -166,23 +238,8 @@ def dim(text):
     return f"\033[2m{text}\033[0m" if COLOR else str(text)
 
 
-_ANSI_RE = re.compile(r"\033\[[0-9;?]*[ -/]*[@-~]")
-_OSC_RE = re.compile(r"\033\][^\007]*(?:\007|\033\\)")
-_CTRL_RE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
 
 
-def clean_text(text):
-    """清掉抓取内容里的终端控制字符（ANSI 转义、\r、
-、制表符等）。
-
-    帖子标题、用户名、事件名都是别人能控制的文本。不清理的话，一个带
-    「\x1b[2J」的标题就能清屏或伪装界面；所有从网页解析出来、准备显示的
-    字符串都应先过这里（纯色输出函数也会在 clip/dw 里再兜一层）。
-    """
-    s = _OSC_RE.sub("", str(text))
-    s = _ANSI_RE.sub("", s)
-    s = _CTRL_RE.sub("", s)
-    return s.replace("\r", " ").replace("\n", " ").replace("\t", " ")
 
 
 def _char_w(ch):
@@ -345,13 +402,6 @@ def say(text=""):
     sys.stdout.write(text + "\n")
     sys.stdout.flush()
 
-
-# ---------------------------------------------------------------------------
-# 配置 / 状态 / 历史
-# ---------------------------------------------------------------------------
-
-# 水楼回帖的默认语料池：全是日常闲话，随机挑一条，不连续重复。
-# 想换成自己的话，改 config.json 里 water_reply.messages 就行。
 WATER_REPLIES = [
     "今天也要元气满满地水一楼。",
     "签到打卡，顺路来水楼转一圈。",
@@ -376,14 +426,6 @@ WATER_REPLIES = [
     "水一下，接着潜水。",
     "来看看水楼又长高了多少层。",
 ]
-
-# ---------------------------------------------------------------------------
-# 默认配置
-# ---------------------------------------------------------------------------
-# 所有能调的参数都集中在这里。load_config() 会把 config.json 和这份默认值深合并：
-# 配置文件里只写想改的键，没写的自动用默认值，新版本加的键也会自动补齐。
-# 每项的单位、取值范围、例子写在 config.schema.json 和 docs/配置说明.md 里；
-# 终端里跑 `python3 minebbs_auto.py config` 也能看带批注的当前配置。
 
 DEFAULT_CONFIG = {
     # ── 账号与登录 ────────────────────────────────────────────────────
@@ -702,8 +744,6 @@ CONFIG_NOTES = {
     "logging.history_max_lines": "history.jsonl 最多保留多少行，0 = 不限",
 }
 
-# 运行时全局参数：给那些没有 cfg 参数的函数（human_pause / typing_time /
-# daemon_log / append_history）读。load_config() 和 save_config() 都会刷新它。
 _RUNTIME = {
     "pause_scale": 1.0,
     "typing_min": 0.16,
@@ -1174,11 +1214,6 @@ def load_history(n=5):
         pass
     return out
 
-
-# ---------------------------------------------------------------------------
-# HTTP 后端 / 环境自检
-# ---------------------------------------------------------------------------
-
 def load_requests():
     """返回 requests 模块；没装（或 MINEBBS_HTTP=urllib）时返回 None，改用内置 urllib 实现。"""
     if (os.environ.get("MINEBBS_HTTP") or "").strip().lower() == "urllib":
@@ -1303,17 +1338,10 @@ def env_report(quiet=False):
 # 网络层
 # ---------------------------------------------------------------------------
 
-class WafBlocked(Exception):
-    """被雷池 WAF 的 JS 安全验证拦了（cookie 里的 sl_* 失效 / 没有）。"""
 
 
-class NotLoggedIn(Exception):
-    """登录态缺失或已失效：页面 data-logged-in="false" 或跳转到登录 / 两步验证页。"""
 
 
-def _num(s):
-    """把带千分位逗号的金额文本（如「1,234.50」）转成 float，空串会抛 ValueError。"""
-    return float(str(s).replace(",", "").strip())
 
 
 class MineBBS:
@@ -1435,11 +1463,6 @@ def is_waf(status, html):
         return True
     return "安全检测能力由" in html and "WAF" in html
 
-
-# ---------------------------------------------------------------------------
-# 页面解析
-# ---------------------------------------------------------------------------
-
 def _nav_badge(html, marker):
     """读导航栏某个入口的未读角标（data-badge）。
 
@@ -1551,20 +1574,6 @@ def parse_member(html):
     return d
 
 
-def fetch_profile(client, cfg):
-    """拉当前账号的个人主页资料；拿不到（WAF / 改版 / 无 UID）返回 {}，不影响主流程。"""
-    uid = cookie_uid(cfg)
-    if not uid:
-        return {}
-    try:
-        st, html = client.get(f"/members/{uid}/")
-        if is_waf(st, html) or st != 200:
-            return {}
-        return parse_member(html)
-    except WafBlocked:
-        return {}
-    except Exception:
-        return {}
 
 
 def parse_bank(html):
@@ -1808,9 +1817,20 @@ def resolve_site_url(path):
     return None
 
 
-# ---------------------------------------------------------------------------
-# 业务动作（不带动画，CLI / 面板 / 守护进程共用）
-# ---------------------------------------------------------------------------
+def _page_error(html):
+    """从 XenForo 响应里提取红色错误提示（blockMessage--error），没有返回空串。"""
+    m = re.search(r'blockMessage--error[^>]*>(.*?)</div>', html, re.S)
+    if not m:
+        return ""
+    return _unescape_text(m.group(1))
+
+
+
+def _clean_attr(s):
+    """把 HTML 属性片段反转义并合并连续空白，返回可用于比较或展示的纯文本。"""
+    import html as _h
+    return _unescape_text(_h.unescape(str(s or "")))
+
 
 def fetch_home(client):
     """请求首页并解析为快照，返回 (html, snap)。
@@ -1958,15 +1978,22 @@ def get_transactions(client, cfg=None, limit=None):
 # 涉及花钱或写操作的函数都只负责「真的去做」，要不要做、要不要确认由上层
 # （CLI 参数 / 面板开关 / 守护配置）决定，方便单测里完全离线验证。
 
-def _page_error(html):
-    """从 XenForo 响应里提取红色错误提示（blockMessage--error），没有返回空串。"""
-    m = re.search(r'blockMessage--error[^>]*>(.*?)</div>', html, re.S)
-    if not m:
-        return ""
-    return _unescape_text(m.group(1))
 
+def fetch_profile(client, cfg):
+    """拉当前账号的个人主页资料；拿不到（WAF / 改版 / 无 UID）返回 {}，不影响主流程。"""
+    uid = cookie_uid(cfg)
+    if not uid:
+        return {}
+    try:
+        st, html = client.get(f"/members/{uid}/")
+        if is_waf(st, html) or st != 200:
+            return {}
+        return parse_member(html)
+    except WafBlocked:
+        return {}
+    except Exception:
+        return {}
 
-# ---- VIP 会员 -------------------------------------------------------------
 
 _VIP_PRICE_RE = re.compile(r"([\d,]+(?:\.\d+)?)\s*(金粒|钻石|紫水晶)\s*(?:/\s*([^\s<，,;；)）]+))?")
 _VIP_PURCHASE_RE = re.compile(r'(?:href|action)=["\'](/account/upgrades/(\d+)/purchase[^"\']*)["\']')
@@ -2394,7 +2421,6 @@ def parse_vip(html, now=None):
     d["renewable"] = bool(d["purchase_url"])
     return d
 
-
 def vip_reminder(vip, cfg, now=None):
     """根据 VIP 到期天数与 vip.remind_days 生成一次性提醒文本；无需提醒返回空串。"""
     if not vip:
@@ -2637,9 +2663,6 @@ def maybe_auto_renew_vip(client, cfg, state=None, wallet=None, on_msg=None):
         if state is not None and not failed:
             state["vip_auto_last_date"] = today
     return res
-
-
-# ---- 银行取款 / 存取历史 ----------------------------------------------------
 
 def _pick_bank_amount_field(fields):
     """在银行表单里挑出填写金额的字段名（页面模板不同，字段名可能是 points/amount）。"""
@@ -2935,11 +2958,6 @@ def parse_dms(html, limit=5):
     return out
 
 
-def _clean_attr(s):
-    """把 HTML 属性片段反转义并合并连续空白，返回可用于比较或展示的纯文本。"""
-    import html as _h
-    return _unescape_text(_h.unescape(str(s or "")))
-
 
 def parse_leaderboard(html, limit=5):
     """解析 /members/ 首页的各个排行榜前 limit 名。
@@ -3036,7 +3054,6 @@ def format_rank_value(value):
         return raw
     txt = "{:,.2f}".format(num).rstrip("0").rstrip(".")
     return txt or "0"
-
 
 def fetch_rank_rows(client, cfg, rank_key):
     """拉取指定榜单的完整成员列表（首屏），返回带名次的 rows。
@@ -3217,9 +3234,6 @@ def fetch_community(client, cfg):
         except Exception as e:  # noqa
             res["errors"]["resources"] = str(e)[:40]
     return res
-
-
-# ---- 工具商店 / 背包 -------------------------------------------------------
 
 def parse_shop_items(html):
     """解析 /tool-shop/ 商品列表。
@@ -3687,7 +3701,6 @@ def _xf_response_success(text):
     if "blockMessage--success" in s:
         return True
     return any(k in s for k in ("购买成功", "兑换成功", "成功购买"))
-
 
 def remove_cart_items(client, keys=None):
     """从付款台删除指定 `cart_keys`；`keys=None` 删除购物车全部商品。
@@ -4522,9 +4535,6 @@ def maybe_auto_shop(client, cfg, state=None, on_msg=None):
             budget=sc.get("highlight_budget_per_day", 500))
     return res
 
-
-# ---- 转账 / 发金粒 ---------------------------------------------------------
-
 def _find_transfer_form(html, send_path):
     """从转账页面里找出表单，并识别用户名 / 金额 / 附言字段名。"""
     for action, method, fields, tag in iter_forms(html):
@@ -4696,11 +4706,6 @@ def maybe_auto_transfer(client, cfg, state=None, wallet=None, on_msg=None):
         if on_msg:
             on_msg("自动转账没成：" + str(r.get("message") or ""))
     return res
-
-
-# ---------------------------------------------------------------------------
-# 仿真人：停顿 / 打字节奏
-# ---------------------------------------------------------------------------
 
 def human_pause(lo=0.8, hi=2.6):
     """两次操作之间随机停顿。
@@ -5365,15 +5370,44 @@ def do_water_reply(client, cfg, state, force=False):
         err = "提交后没看到已发布的回复，可能被审核 / 表单字段变了"
     return {"ok": ok, "message": msg, "error": err}
 
+def normalize_hhmm(text):
+    """把「8:5」「08:05」这类时间规范成 HH:MM；不是合法时刻返回空串。"""
+    m = re.match(r"^\s*(\d{1,2})\s*[:：]\s*(\d{1,2})\s*$", str(text or ""))
+    if not m:
+        return ""
+    h, mi = int(m.group(1)), int(m.group(2))
+    if not (0 <= h <= 23 and 0 <= mi <= 59):
+        return ""
+    return "%02d:%02d" % (h, mi)
 
-# ---------------------------------------------------------------------------
-# 在线时长挂机
-# ---------------------------------------------------------------------------
-# MineBBS 的在线时长（个人主页「在线时长」那一栏）按「相邻两次访问的间隔」累计：
-# 两次访问的间隔只要没有超出论坛的在线判定窗口（XenForo 默认 15 分钟），
-# 整段间隔都算在线；超出窗口就不再算（默认 3–6 分钟一次心跳，留了很大余量）。
-# 所以挂机不需要保持长连接——每隔几分钟带着 Cookie 访问一个页面就行，
-# 默认模式（always）全天不断，像一直挂在网站上一样。
+
+def _min_of(hhmm):
+    """「07:30」→ 450（从 0 点起的分钟数）；解析失败返回 0。"""
+    norm = normalize_hhmm(hhmm)
+    if not norm:
+        return 0
+    h, m = norm.split(":")
+    return int(h) * 60 + int(m)
+
+
+def next_signin_check_ts(cfg, base=None):
+    """下一次零点前兜底签到检查的时间戳。
+
+    signin.before_midnight 关闭时返回 0。fallback_time 默认 23:10，解析失败
+    时按默认值处理，最晚截到 23:55；今天该时刻还没到就排今天，过了排明天。
+    """
+    sg = cfg.get("signin") or {}
+    if not sg.get("before_midnight", True):
+        return 0
+    raw = normalize_hhmm(sg.get("fallback_time", "23:10")) or "23:10"
+    mins = min(_min_of(raw), 23 * 60 + 55)
+    now = base or datetime.now()
+    target = now.replace(hour=mins // 60, minute=mins % 60,
+                         second=random.randint(0, 59), microsecond=0)
+    if target <= now:
+        target += timedelta(days=1)
+    return target.timestamp()
+
 
 def online_mode(cfg):
     """取 online.mode 的规范值：只有 'schedule' 走计划模式，其余都当 'always'。"""
@@ -5668,11 +5702,6 @@ def run_daily(cfg, state, emit=None, want_scan=True, want_water=True):
     })
     return rep
 
-
-# ---------------------------------------------------------------------------
-# 动画小件
-# ---------------------------------------------------------------------------
-
 SPIN_FRAMES = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
 
 
@@ -5743,11 +5772,6 @@ def screen_clear():
     sys.stdout.flush()
 
 
-def fmt_money(v):
-    """格式化金额：千分位、两位小数；None 或无法转换的值显示「—」。"""
-    if v is None:
-        return "—"
-    return f"{v:,.2f}"
 
 
 def fmt_ts(ts):
@@ -5797,6 +5821,12 @@ _WIN_SCAN_KEYS = {
 def _map_windows_scan_key(ch):
     """映射 Windows msvcrt 方向键第二字节（\x00/\xe0 之后那个字符）。"""
     return _WIN_SCAN_KEYS.get(str(ch or ""), "")
+
+def fmt_money(v):
+    """格式化金额：千分位、两位小数；None 或无法转换的值显示「—」。"""
+    if v is None:
+        return "—"
+    return f"{v:,.2f}"
 
 
 def _map_csi_key(params, final):
@@ -6226,7 +6256,6 @@ def first_run_wizard(app):
         daemon_start()
         app._pause()
     return True
-
 
 class App:
     """交互面板：主菜单、账户中心与各子页面的状态容器和事件循环。
@@ -9095,11 +9124,6 @@ class App:
         say("  " + fg("👋", GOLD) + " 下次见 —— 金粒会自己长大的。")
         say()
 
-
-# ---------------------------------------------------------------------------
-# 守护进程
-# ---------------------------------------------------------------------------
-
 def _read_pid():
     """读 daemon.pid；读不到 / 不是数字返回 None。"""
     try:
@@ -9161,24 +9185,8 @@ def daemon_status():
     }
 
 
-def normalize_hhmm(text):
-    """把「8:5」「08:05」这类时间规范成 HH:MM；不是合法时刻返回空串。"""
-    m = re.match(r"^\s*(\d{1,2})\s*[:：]\s*(\d{1,2})\s*$", str(text or ""))
-    if not m:
-        return ""
-    h, mi = int(m.group(1)), int(m.group(2))
-    if not (0 <= h <= 23 and 0 <= mi <= 59):
-        return ""
-    return "%02d:%02d" % (h, mi)
 
 
-def _min_of(hhmm):
-    """「07:30」→ 450（从 0 点起的分钟数）；解析失败返回 0。"""
-    norm = normalize_hhmm(hhmm)
-    if not norm:
-        return 0
-    h, m = norm.split(":")
-    return int(h) * 60 + int(m)
 
 
 def _d_get(cfg, key, default):
@@ -9217,23 +9225,6 @@ def next_daily_ts(cfg, base=None):
     return target.timestamp()
 
 
-def next_signin_check_ts(cfg, base=None):
-    """下一次零点前兜底签到检查的时间戳。
-
-    signin.before_midnight 关闭时返回 0。fallback_time 默认 23:10，解析失败
-    时按默认值处理，最晚截到 23:55；今天该时刻还没到就排今天，过了排明天。
-    """
-    sg = cfg.get("signin") or {}
-    if not sg.get("before_midnight", True):
-        return 0
-    raw = normalize_hhmm(sg.get("fallback_time", "23:10")) or "23:10"
-    mins = min(_min_of(raw), 23 * 60 + 55)
-    now = base or datetime.now()
-    target = now.replace(hour=mins // 60, minute=mins % 60,
-                         second=random.randint(0, 59), microsecond=0)
-    if target <= now:
-        target += timedelta(days=1)
-    return target.timestamp()
 
 
 def prepare_signin_check(cfg, state, now=None):
@@ -9631,11 +9622,6 @@ def daemon_stop():
     say("✓ 守护进程已停止")
     return 0
 
-
-# ---------------------------------------------------------------------------
-# 更新 / 开机自启 / 历史记录
-# ---------------------------------------------------------------------------
-
 REPO = "Caesar1486/minebbs-auto"
 UPDATE_ASSET = "https://github.com/Caesar1486/minebbs-auto/releases/latest/download/minebbs_auto.py"
 MIRROR_HOSTS = (
@@ -9735,7 +9721,6 @@ def _apply_update(data, path):
     except OSError:
         pass
     os.replace(tmp, path)
-
 
 AUTOSTART_TASK = "MineBBS-Auto"
 
@@ -9862,7 +9847,6 @@ def _autostart_path(kind):
     if kind == "launchd":
         return os.path.join(os.path.expanduser("~"), "Library", "LaunchAgents", "com.minebbs-auto.plist")
     return ""
-
 
 def cmd_withdraw(args):
     """`withdraw 100` / `withdraw --all`：从银行取款回钱包。
@@ -11329,7 +11313,6 @@ def cmd_config(args):
     say()
     say("  上面没列出的键 = 配置文件里多写的未知键，会被原样保留")
     return 0
-
 
 def main():
     """命令行入口：配置标准输出编码、解析子命令并分发处理函数。
